@@ -193,6 +193,8 @@ Route tables accept:
 - `src` CIDR string, optional.
 - `scope`, `protocol`, and `type` integers, optional.
 - `family` as `inet`, `inet6`, or a numeric address family, optional.
+- `replace` boolean, optional. Use netlink replace semantics so an existing
+  route can be updated, including route metrics.
 - `metrics` table, optional. Supported keys are `mtu`, `advmss`, `rtt`,
   `rttvar`, `window`, `cwnd`, `ssthresh`, `hoplimit`, `initcwnd`, `initrwnd`,
   and `rto_min`.
@@ -295,6 +297,16 @@ assert(rtnl.route_add({
   gateway = "10.0.0.2",
   metric = 50,
   metrics = { mtu = 1400 }
+}))
+
+assert(rtnl.route_add({
+  dst = "10.201.0.0/24",
+  table = 100,
+  dev = "gre-test",
+  gateway = "10.0.0.2",
+  metric = 50,
+  metrics = { mtu = 1300, advmss = 1260 },
+  replace = true
 }))
 
 local routes = assert(rtnl.route_list({

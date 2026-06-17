@@ -2130,15 +2130,23 @@ static int l_route_add(lua_State *L)
 {
 	struct nl_sock *sk = NULL;
 	struct rtnl_route *route = NULL;
+	int idx;
+	int present;
+	int flags = NLM_F_CREATE | NLM_F_EXCL;
 	int err;
+
+	luaL_checktype(L, 1, LUA_TTABLE);
+	idx = abs_index(L, 1);
+	if (opt_bool_field(L, idx, "replace", &present) && present)
+		flags = NLM_F_CREATE | NLM_F_REPLACE;
 
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 
-	err = parse_route(L, 1, sk, &route);
+	err = parse_route(L, idx, sk, &route);
 	if (err >= 0)
-		err = rtnl_route_add(sk, route, NLM_F_CREATE | NLM_F_EXCL);
+		err = rtnl_route_add(sk, route, flags);
 
 	if (route)
 		rtnl_route_put(route);

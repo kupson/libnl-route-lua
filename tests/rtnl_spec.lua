@@ -512,6 +512,28 @@ describe("rtnl Lua binding", function()
 		assert.is_table(route.metrics)
 		assert.are.equal(1400, route.metrics.mtu)
 
+		assert.is_true(rtnl.route_add({
+			dst = "10.201.0.0/24",
+			table = route_table,
+			dev = names.gre,
+			gateway = "10.200.0.2",
+			metric = 50,
+			metrics = {
+				mtu = 1300,
+				advmss = 1260,
+			},
+			replace = true,
+		}))
+
+		routes = assert(rtnl.route_list({ table = route_table, family = "inet", dev = names.gre }))
+		route = find_entry(routes, function(entry)
+			return entry.dst == "10.201.0.0/24" and entry.gateway == "10.200.0.2"
+				and entry.metric == 50 and entry.dev == names.gre
+		end)
+		assert.is_table(route)
+		assert.are.equal(1300, route.metrics.mtu)
+		assert.are.equal(1260, route.metrics.advmss)
+
 		assert.is_true(rtnl.route_del({
 			dst = "10.201.0.0/24",
 			table = route_table,
