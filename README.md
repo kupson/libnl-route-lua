@@ -87,6 +87,11 @@ The `link_set()` option table accepts:
 The `master` and `master_ifindex` fields can be used to read back bridge
 membership.
 
+For GRE and GRETAP links, `link_list()` also returns tunnel fields:
+`local`, `local_addr`, `remote`, `remote_addr`, `tunnel_link`,
+`tunnel_link_ifindex`, `ttl`, `tos`, `pmtudisc`, `fwmark`, `key`, `ikey`,
+`okey`, `iflags`, and `oflags` when present.
+
 ### Address functions
 
 - `addr_add(name, cidr, opts) -> true | nil, message, errno`
@@ -130,8 +135,16 @@ when present.
   Changes bridge device attributes.
 - `gre_add(name, opts) -> true | nil, message, errno`
   Creates an IPGRE interface.
+- `gre_set(name, opts) -> true | nil, message, errno`
+  Changes IPGRE tunnel attributes.
+- `gre_list(filter) -> { link, ... } | nil, message, errno`
+  Lists IPGRE links, optionally filtered by `dev` or `name`.
 - `gretap_add(name, opts) -> true | nil, message, errno`
   Creates an IPGRETAP interface.
+- `gretap_set(name, opts) -> true | nil, message, errno`
+  Changes IPGRETAP tunnel attributes.
+- `gretap_list(filter) -> { link, ... } | nil, message, errno`
+  Lists IPGRETAP links, optionally filtered by `dev` or `name`.
 
 The `bridge_add()` and `bridge_set()` option tables accept:
 
@@ -140,7 +153,8 @@ The `bridge_add()` and `bridge_set()` option tables accept:
 - `ageing_time` integer seconds, optional.
 - `vlan_filtering` or `vlan_filter` boolean, optional.
 
-The `gre_add()` and `gretap_add()` option tables accept:
+The `gre_add()`, `gre_set()`, `gretap_add()`, and `gretap_set()` option tables
+accept:
 
 - `dev` or `link` string, optional. Sets the underlying interface.
 - `local` or `local_addr` IPv4 string, optional.
@@ -357,6 +371,16 @@ assert(rtnl.gre_add("gre-test", {
   ttl = 64,
   pmtudisc = true
 }))
+
+local gre_links = assert(rtnl.gre_list({ dev = "gre-test" }))
+assert(gre_links[1].key == 100)
+
+assert(rtnl.gre_set("gre-test", {
+  local_addr = "192.0.2.3",
+  remote_addr = "192.0.2.4",
+  key = 101,
+  ttl = 63
+}))
 assert(rtnl.link_del("gre-test"))
 ```
 
@@ -372,6 +396,15 @@ assert(rtnl.gretap_add("gt-test", {
 }))
 assert(rtnl.link_set_up("gt-test", true))
 assert(rtnl.link_set_master("gt-test", "br-test"))
+
+local gt_links = assert(rtnl.gretap_list({ dev = "gt-test" }))
+assert(gt_links[1].master == "br-test")
+
+assert(rtnl.gretap_set("gt-test", {
+  local_addr = "192.0.2.5",
+  remote_addr = "192.0.2.6",
+  key = 201
+}))
 assert(rtnl.link_del("gt-test"))
 assert(rtnl.link_del("br-test"))
 ```

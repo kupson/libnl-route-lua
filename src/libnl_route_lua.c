@@ -790,6 +790,123 @@ static int set_ipgre_u32_field(lua_State *L, int idx, struct rtnl_link *link,
 	return setter(link, value);
 }
 
+static void push_ipv4_u32(lua_State *L, uint32_t value)
+{
+	struct in_addr addr;
+	char buf[INET_ADDRSTRLEN];
+
+	addr.s_addr = value;
+	if (!inet_ntop(AF_INET, &addr, buf, sizeof(buf))) {
+		lua_pushnil(L);
+		return;
+	}
+
+	lua_pushstring(L, buf);
+}
+
+static int apply_ipgre_options(lua_State *L, struct nl_sock *sk, int idx,
+			      struct rtnl_link *link)
+{
+	const char *dev;
+	uint16_t iflags = 0, oflags = 0;
+	uint32_t key, ikey, okey;
+	int have_iflags = 0, have_oflags = 0;
+	int err;
+
+	dev = opt_string_field(L, idx, "dev");
+	if (!dev)
+		dev = opt_string_field(L, idx, "link");
+	if (dev) {
+		int ifindex;
+		err = get_ifindex_by_name(sk, dev, &ifindex);
+		if (err < 0)
+			return err;
+		err = rtnl_link_ipgre_set_link(link, (uint32_t)ifindex);
+		if (err < 0)
+			return err;
+	}
+
+	err = set_ipgre_addr_field(L, idx, link, "local", rtnl_link_ipgre_set_local);
+	if (err < 0)
+		return err;
+	err = set_ipgre_addr_field(L, idx, link, "local_addr", rtnl_link_ipgre_set_local);
+	if (err < 0)
+		return err;
+	err = set_ipgre_addr_field(L, idx, link, "remote", rtnl_link_ipgre_set_remote);
+	if (err < 0)
+		return err;
+	err = set_ipgre_addr_field(L, idx, link, "remote_addr", rtnl_link_ipgre_set_remote);
+	if (err < 0)
+		return err;
+
+	err = set_ipgre_u8_field(L, idx, link, "ttl", rtnl_link_ipgre_set_ttl);
+	if (err < 0)
+		return err;
+	err = set_ipgre_u8_field(L, idx, link, "tos", rtnl_link_ipgre_set_tos);
+	if (err < 0)
+		return err;
+
+	{
+		int present = 0;
+		int pmtudisc = opt_bool_field(L, idx, "pmtudisc", &present);
+		if (present) {
+			err = rtnl_link_ipgre_set_pmtudisc(link, pmtudisc ? 1 : 0);
+			if (err < 0)
+				return err;
+		}
+	}
+
+	err = set_ipgre_u32_field(L, idx, link, "fwmark", rtnl_link_ipgre_set_fwmark);
+	if (err < 0)
+		return err;
+
+	if (opt_u16_field(L, idx, "iflags", &iflags))
+		have_iflags = 1;
+	if (opt_u16_field(L, idx, "oflags", &oflags))
+		have_oflags = 1;
+
+	if (opt_u32_field(L, idx, "key", &key)) {
+		err = rtnl_link_ipgre_set_ikey(link, htonl(key));
+		if (err < 0)
+			return err;
+		err = rtnl_link_ipgre_set_okey(link, htonl(key));
+		if (err < 0)
+			return err;
+		iflags |= GRE_KEY;
+		oflags |= GRE_KEY;
+		have_iflags = have_oflags = 1;
+	}
+
+	if (opt_u32_field(L, idx, "ikey", &ikey)) {
+		err = rtnl_link_ipgre_set_ikey(link, htonl(ikey));
+		if (err < 0)
+			return err;
+		iflags |= GRE_KEY;
+		have_iflags = 1;
+	}
+
+	if (opt_u32_field(L, idx, "okey", &okey)) {
+		err = rtnl_link_ipgre_set_okey(link, htonl(okey));
+		if (err < 0)
+			return err;
+		oflags |= GRE_KEY;
+		have_oflags = 1;
+	}
+
+	if (have_iflags) {
+		err = rtnl_link_ipgre_set_iflags(link, iflags);
+		if (err < 0)
+			return err;
+	}
+	if (have_oflags) {
+		err = rtnl_link_ipgre_set_oflags(link, oflags);
+		if (err < 0)
+			return err;
+	}
+
+	return 0;
+}
+
 static int l_ifindex(lua_State *L)
 {
 	const char *ifname = luaL_checkstring(L, 1);
@@ -1128,6 +1245,65 @@ static void push_link_flags_table(lua_State *L, unsigned int flags)
 	lua_setfield(L, -2, "dormant");
 }
 
+static void push_ipgre_config(lua_State *L, struct rtnl_link *link, struct nl_cache *cache)
+{
+	char buf[IFNAMSIZ];
+	uint32_t u32;
+	uint16_t iflags;
+	uint16_t oflags;
+
+	if (!rtnl_link_is_ipgre(link) && !rtnl_link_is_ipgretap(link))
+		return;
+
+	push_ipv4_u32(L, rtnl_link_ipgre_get_local(link));
+	lua_setfield(L, -2, "local_addr");
+	push_ipv4_u32(L, rtnl_link_ipgre_get_local(link));
+	lua_setfield(L, -2, "local");
+	push_ipv4_u32(L, rtnl_link_ipgre_get_remote(link));
+	lua_setfield(L, -2, "remote_addr");
+	push_ipv4_u32(L, rtnl_link_ipgre_get_remote(link));
+	lua_setfield(L, -2, "remote");
+
+	u32 = rtnl_link_ipgre_get_link(link);
+	if (u32 > 0) {
+		lua_pushinteger(L, u32);
+		lua_setfield(L, -2, "tunnel_link_ifindex");
+		if (rtnl_link_i2name(cache, (int)u32, buf, sizeof(buf))) {
+			lua_pushstring(L, buf);
+			lua_setfield(L, -2, "tunnel_link");
+		}
+	}
+
+	lua_pushinteger(L, rtnl_link_ipgre_get_ttl(link));
+	lua_setfield(L, -2, "ttl");
+	lua_pushinteger(L, rtnl_link_ipgre_get_tos(link));
+	lua_setfield(L, -2, "tos");
+	lua_pushboolean(L, rtnl_link_ipgre_get_pmtudisc(link));
+	lua_setfield(L, -2, "pmtudisc");
+
+	if (rtnl_link_ipgre_get_fwmark(link, &u32) == 0) {
+		lua_pushinteger(L, u32);
+		lua_setfield(L, -2, "fwmark");
+	}
+
+	iflags = rtnl_link_ipgre_get_iflags(link);
+	oflags = rtnl_link_ipgre_get_oflags(link);
+	lua_pushinteger(L, iflags);
+	lua_setfield(L, -2, "iflags");
+	lua_pushinteger(L, oflags);
+	lua_setfield(L, -2, "oflags");
+
+	lua_pushinteger(L, ntohl(rtnl_link_ipgre_get_ikey(link)));
+	lua_setfield(L, -2, "ikey");
+	lua_pushinteger(L, ntohl(rtnl_link_ipgre_get_okey(link)));
+	lua_setfield(L, -2, "okey");
+	if ((iflags & GRE_KEY) && (oflags & GRE_KEY) &&
+	    rtnl_link_ipgre_get_ikey(link) == rtnl_link_ipgre_get_okey(link)) {
+		lua_pushinteger(L, ntohl(rtnl_link_ipgre_get_ikey(link)));
+		lua_setfield(L, -2, "key");
+	}
+}
+
 static void push_link_table(lua_State *L, struct rtnl_link *link, struct nl_cache *cache)
 {
 	char buf[128];
@@ -1203,6 +1379,8 @@ static void push_link_table(lua_State *L, struct rtnl_link *link, struct nl_cach
 			lua_setfield(L, -2, "master");
 		}
 	}
+
+	push_ipgre_config(L, link, cache);
 }
 
 static int link_matches_filter(struct rtnl_link *link, const char *name,
@@ -1580,10 +1758,6 @@ static int add_gre_common(lua_State *L, int is_gretap)
 	int idx = abs_index(L, 2);
 	struct nl_sock *sk = NULL;
 	struct rtnl_link *link = NULL;
-	const char *dev;
-	uint16_t iflags = 0, oflags = 0;
-	uint32_t key, ikey, okey;
-	int have_iflags = 0, have_oflags = 0;
 	int err;
 
 	err = open_route_socket(&sk);
@@ -1598,96 +1772,9 @@ static int add_gre_common(lua_State *L, int is_gretap)
 
 	rtnl_link_set_name(link, name);
 
-	dev = opt_string_field(L, idx, "dev");
-	if (!dev)
-		dev = opt_string_field(L, idx, "link");
-	if (dev) {
-		int ifindex;
-		err = get_ifindex_by_name(sk, dev, &ifindex);
-		if (err < 0)
-			goto out;
-		err = rtnl_link_ipgre_set_link(link, (uint32_t)ifindex);
-		if (err < 0)
-			goto out;
-	}
-
-	err = set_ipgre_addr_field(L, idx, link, "local", rtnl_link_ipgre_set_local);
+	err = apply_ipgre_options(L, sk, idx, link);
 	if (err < 0)
 		goto out;
-	err = set_ipgre_addr_field(L, idx, link, "local_addr", rtnl_link_ipgre_set_local);
-	if (err < 0)
-		goto out;
-	err = set_ipgre_addr_field(L, idx, link, "remote", rtnl_link_ipgre_set_remote);
-	if (err < 0)
-		goto out;
-	err = set_ipgre_addr_field(L, idx, link, "remote_addr", rtnl_link_ipgre_set_remote);
-	if (err < 0)
-		goto out;
-
-	err = set_ipgre_u8_field(L, idx, link, "ttl", rtnl_link_ipgre_set_ttl);
-	if (err < 0)
-		goto out;
-	err = set_ipgre_u8_field(L, idx, link, "tos", rtnl_link_ipgre_set_tos);
-	if (err < 0)
-		goto out;
-
-	{
-		int present = 0;
-		int pmtudisc = opt_bool_field(L, idx, "pmtudisc", &present);
-		if (present) {
-			err = rtnl_link_ipgre_set_pmtudisc(link, pmtudisc ? 1 : 0);
-			if (err < 0)
-				goto out;
-		}
-	}
-
-	err = set_ipgre_u32_field(L, idx, link, "fwmark", rtnl_link_ipgre_set_fwmark);
-	if (err < 0)
-		goto out;
-
-	if (opt_u16_field(L, idx, "iflags", &iflags))
-		have_iflags = 1;
-	if (opt_u16_field(L, idx, "oflags", &oflags))
-		have_oflags = 1;
-
-	if (opt_u32_field(L, idx, "key", &key)) {
-		err = rtnl_link_ipgre_set_ikey(link, htonl(key));
-		if (err < 0)
-			goto out;
-		err = rtnl_link_ipgre_set_okey(link, htonl(key));
-		if (err < 0)
-			goto out;
-		iflags |= GRE_KEY;
-		oflags |= GRE_KEY;
-		have_iflags = have_oflags = 1;
-	}
-
-	if (opt_u32_field(L, idx, "ikey", &ikey)) {
-		err = rtnl_link_ipgre_set_ikey(link, htonl(ikey));
-		if (err < 0)
-			goto out;
-		iflags |= GRE_KEY;
-		have_iflags = 1;
-	}
-
-	if (opt_u32_field(L, idx, "okey", &okey)) {
-		err = rtnl_link_ipgre_set_okey(link, htonl(okey));
-		if (err < 0)
-			goto out;
-		oflags |= GRE_KEY;
-		have_oflags = 1;
-	}
-
-	if (have_iflags) {
-		err = rtnl_link_ipgre_set_iflags(link, iflags);
-		if (err < 0)
-			goto out;
-	}
-	if (have_oflags) {
-		err = rtnl_link_ipgre_set_oflags(link, oflags);
-		if (err < 0)
-			goto out;
-	}
 
 	err = rtnl_link_add(sk, link, NLM_F_CREATE | NLM_F_EXCL);
 
@@ -1710,6 +1797,136 @@ static int l_gre_add(lua_State *L)
 static int l_gretap_add(lua_State *L)
 {
 	return add_gre_common(L, 1);
+}
+
+static int set_gre_common(lua_State *L, int is_gretap)
+{
+	const char *name = luaL_checkstring(L, 1);
+	int idx;
+	struct nl_sock *sk = NULL;
+	struct rtnl_link *orig = NULL;
+	struct rtnl_link *changes = NULL;
+	int err;
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	idx = abs_index(L, 2);
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = get_link_by_name(sk, name, &orig);
+	if (err < 0)
+		goto out;
+
+	if (is_gretap && !rtnl_link_is_ipgretap(orig)) {
+		err = -NLE_OPNOTSUPP;
+		goto out;
+	}
+	if (!is_gretap && !rtnl_link_is_ipgre(orig)) {
+		err = -NLE_OPNOTSUPP;
+		goto out;
+	}
+
+	changes = is_gretap ? rtnl_link_ipgretap_alloc() : rtnl_link_ipgre_alloc();
+	if (!changes) {
+		err = -NLE_NOMEM;
+		goto out;
+	}
+
+	err = apply_ipgre_options(L, sk, idx, changes);
+	if (err < 0)
+		goto out;
+
+	err = rtnl_link_change(sk, orig, changes, 0);
+
+out:
+	if (changes)
+		rtnl_link_put(changes);
+	if (orig)
+		rtnl_link_put(orig);
+	if (sk)
+		nl_socket_free(sk);
+
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static int l_gre_set(lua_State *L)
+{
+	return set_gre_common(L, 0);
+}
+
+static int l_gretap_set(lua_State *L)
+{
+	return set_gre_common(L, 1);
+}
+
+static int list_tunnel_common(lua_State *L, int is_gretap)
+{
+	int filter = lua_istable(L, 1) ? abs_index(L, 1) : 0;
+	struct nl_sock *sk = NULL;
+	struct nl_cache *cache = NULL;
+	struct nl_object *obj;
+	const char *name = NULL;
+	int err;
+	int i = 1;
+
+	if (filter) {
+		name = opt_string_field(L, filter, "name");
+		if (!name)
+			name = opt_string_field(L, filter, "dev");
+	}
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = rtnl_link_alloc_cache(sk, AF_UNSPEC, &cache);
+	if (err < 0)
+		goto out;
+
+	lua_newtable(L);
+	for (obj = nl_cache_get_first(cache); obj; obj = nl_cache_get_next(obj)) {
+		struct rtnl_link *link = (struct rtnl_link *)obj;
+		const char *link_name;
+
+		if (is_gretap) {
+			if (!rtnl_link_is_ipgretap(link))
+				continue;
+		} else if (!rtnl_link_is_ipgre(link)) {
+			continue;
+		}
+
+		if (name) {
+			link_name = rtnl_link_get_name(link);
+			if (!link_name || strcmp(link_name, name))
+				continue;
+		}
+
+		push_link_table(L, link, cache);
+		lua_rawseti(L, -2, i++);
+	}
+
+out:
+	if (cache)
+		nl_cache_free(cache);
+	if (sk)
+		nl_socket_free(sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+	return 1;
+}
+
+static int l_gre_list(lua_State *L)
+{
+	return list_tunnel_common(L, 0);
+}
+
+static int l_gretap_list(lua_State *L)
+{
+	return list_tunnel_common(L, 1);
 }
 
 struct route_metric_def {
@@ -2422,7 +2639,11 @@ static const luaL_Reg rtnl_fns[] = {
 	{ "bridge_add", l_bridge_add },
 	{ "bridge_set", l_bridge_set },
 	{ "gre_add", l_gre_add },
+	{ "gre_list", l_gre_list },
+	{ "gre_set", l_gre_set },
 	{ "gretap_add", l_gretap_add },
+	{ "gretap_list", l_gretap_list },
+	{ "gretap_set", l_gretap_set },
 	{ "ifindex", l_ifindex },
 	{ "link_del", l_link_del },
 	{ "link_exists", l_link_exists },

@@ -150,7 +150,11 @@ describe("rtnl Lua binding", function()
 			"bridge_add",
 			"bridge_set",
 			"gre_add",
+			"gre_list",
+			"gre_set",
 			"gretap_add",
+			"gretap_list",
+			"gretap_set",
 			"ifindex",
 			"link_del",
 			"link_exists",
@@ -337,6 +341,92 @@ describe("rtnl Lua binding", function()
 		assert.is_true(rtnl.link_del(names.gretap))
 		assert.is_false(rtnl.link_exists(names.gre))
 		assert.is_false(rtnl.link_exists(names.gretap))
+	end)
+
+	it("lists and updates GRE configuration", function()
+		assert.is_true(rtnl.gre_add(names.gre, {
+			local_addr = "192.0.2.1",
+			remote_addr = "192.0.2.2",
+			key = 100,
+			ttl = 64,
+			tos = 16,
+			pmtudisc = true,
+			fwmark = 123,
+		}))
+
+		local gre_links = assert(rtnl.gre_list({ dev = names.gre }))
+		assert.are.equal(1, #gre_links)
+		local gre = gre_links[1]
+		assert.are.equal(names.gre, gre.name)
+		assert.are.equal("gre", gre.type)
+		assert.are.equal("192.0.2.1", gre.local_addr)
+		assert.are.equal("192.0.2.2", gre.remote_addr)
+		assert.are.equal(100, gre.key)
+		assert.are.equal(100, gre.ikey)
+		assert.are.equal(100, gre.okey)
+		assert.are.equal(64, gre.ttl)
+		assert.are.equal(16, gre.tos)
+		assert.is_true(gre.pmtudisc)
+		assert.are.equal(123, gre.fwmark)
+
+		assert.is_true(rtnl.gre_set(names.gre, {
+			local_addr = "192.0.2.3",
+			remote_addr = "192.0.2.4",
+			key = 101,
+			ttl = 63,
+			tos = 8,
+			pmtudisc = false,
+			fwmark = 124,
+		}))
+
+		gre = assert(rtnl.gre_list({ dev = names.gre }))[1]
+		assert.are.equal("192.0.2.3", gre.local_addr)
+		assert.are.equal("192.0.2.4", gre.remote_addr)
+		assert.are.equal(101, gre.key)
+		assert.are.equal(63, gre.ttl)
+		assert.are.equal(8, gre.tos)
+		assert.is_false(gre.pmtudisc)
+		assert.are.equal(124, gre.fwmark)
+
+		local links = assert(rtnl.link_list({ dev = names.gre }))
+		assert.are.equal("192.0.2.3", links[1].local_addr)
+		assert.are.equal("192.0.2.4", links[1].remote_addr)
+	end)
+
+	it("lists and updates GRETAP configuration", function()
+		assert.is_true(rtnl.gretap_add(names.gretap, {
+			local_addr = "192.0.2.1",
+			remote_addr = "192.0.2.2",
+			ikey = 200,
+			okey = 201,
+			ttl = 64,
+		}))
+
+		local tunnels = assert(rtnl.gretap_list({ dev = names.gretap }))
+		assert.are.equal(1, #tunnels)
+		local gretap = tunnels[1]
+		assert.are.equal(names.gretap, gretap.name)
+		assert.are.equal("gretap", gretap.type)
+		assert.are.equal("192.0.2.1", gretap.local_addr)
+		assert.are.equal("192.0.2.2", gretap.remote_addr)
+		assert.are.equal(200, gretap.ikey)
+		assert.are.equal(201, gretap.okey)
+		assert.is_nil(gretap.key)
+
+		assert.is_true(rtnl.gretap_set(names.gretap, {
+			local_addr = "192.0.2.5",
+			remote_addr = "192.0.2.6",
+			key = 202,
+			ttl = 62,
+		}))
+
+		gretap = assert(rtnl.gretap_list({ dev = names.gretap }))[1]
+		assert.are.equal("192.0.2.5", gretap.local_addr)
+		assert.are.equal("192.0.2.6", gretap.remote_addr)
+		assert.are.equal(202, gretap.key)
+		assert.are.equal(202, gretap.ikey)
+		assert.are.equal(202, gretap.okey)
+		assert.are.equal(62, gretap.ttl)
 	end)
 
 	it("adds and deletes point-to-point addresses", function()
