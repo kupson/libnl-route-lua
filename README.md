@@ -109,6 +109,56 @@ The `gre_add()` and `gretap_add()` option tables accept:
 `key`, `ikey`, and `okey` are host-order integers in Lua and are converted to
 network byte order before calling libnl.
 
+### Route functions
+
+- `route_add(route) -> true | nil, message, errno`
+  Adds a route.
+- `route_del(route) -> true | nil, message, errno`
+  Deletes a route.
+- `route_list(filter) -> { route, ... } | nil, message, errno`
+  Lists routes, optionally filtered by `family`, `table`, and `dev`.
+
+Route tables accept:
+
+- `dst` CIDR string, optional. Omit it for a default route.
+- `table` integer or table name string, optional. Defaults to `main`.
+- `dev` string, optional.
+- `gateway` or `via` address string, optional.
+- `metric` integer, optional. Maps to the Linux route priority/metric.
+- `pref_src` or `prefsrc` address string, optional.
+- `src` CIDR string, optional.
+- `scope`, `protocol`, and `type` integers, optional.
+- `family` as `inet`, `inet6`, or a numeric address family, optional.
+- `metrics` table, optional. Supported keys are `mtu`, `advmss`, `rtt`,
+  `rttvar`, `window`, `cwnd`, `ssthresh`, `hoplimit`, `initcwnd`, `initrwnd`,
+  and `rto_min`.
+
+`route_list()` returns route tables with `dst`, `table`, `family`, `dev`,
+`gateway`, `metric`, `pref_src`, `src`, `scope`, `protocol`, `type`,
+`metrics`, and `nexthops` when present.
+
+### Rule functions
+
+- `rule_add(rule) -> true | nil, message, errno`
+  Adds a policy routing rule.
+- `rule_del(rule) -> true | nil, message, errno`
+  Deletes a policy routing rule.
+- `rule_list(filter) -> { rule, ... } | nil, message, errno`
+  Lists rules, optionally filtered by `family`, `table`, `priority`, and
+  `mark`.
+
+Rule tables accept:
+
+- `priority` or `prio` integer, required.
+- `table` integer or table name string, required for add unless `action` is set.
+- `family` as `inet`, `inet6`, or a numeric address family, optional.
+- `src` and `dst` CIDR strings, optional.
+- `mark` or `fwmark` integer, optional.
+- `mask` integer, optional.
+- `iif` and `oif` interface names, optional.
+- `dsfield` integer, optional.
+- `action` integer, optional.
+
 Example:
 
 ```lua
@@ -124,6 +174,57 @@ assert(rtnl.addr_add("br-test", "2001:db8::10/128"))
 assert(rtnl.addr_del("br-test", "192.0.2.10/32"))
 assert(rtnl.addr_del("br-test", "2001:db8::10/128"))
 assert(rtnl.link_del("br-test"))
+```
+
+Route and rule:
+
+```lua
+assert(rtnl.route_add({
+  dst = "10.201.0.0/24",
+  table = 100,
+  dev = "gre-test",
+  gateway = "10.0.0.2",
+  metric = 50,
+  metrics = { mtu = 1400 }
+}))
+
+local routes = assert(rtnl.route_list({
+  table = 100,
+  family = "inet",
+  dev = "gre-test"
+}))
+
+assert(rtnl.rule_add({
+  priority = 10100,
+  table = 100,
+  family = "inet",
+  src = "10.0.0.0/24",
+  mark = 42,
+  mask = 255
+}))
+
+local rules = assert(rtnl.rule_list({
+  family = "inet",
+  table = 100,
+  priority = 10100
+}))
+
+assert(rtnl.rule_del({
+  priority = 10100,
+  table = 100,
+  family = "inet",
+  src = "10.0.0.0/24",
+  mark = 42,
+  mask = 255
+}))
+
+assert(rtnl.route_del({
+  dst = "10.201.0.0/24",
+  table = 100,
+  dev = "gre-test",
+  gateway = "10.0.0.2",
+  metric = 50
+}))
 ```
 
 Point-to-point address:

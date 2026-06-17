@@ -7,6 +7,7 @@
 #include <linux/if.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,9 @@
 #include <netlink/route/link.h>
 #include <netlink/route/link/bridge.h>
 #include <netlink/route/link/ipgre.h>
+#include <netlink/route/nexthop.h>
+#include <netlink/route/route.h>
+#include <netlink/route/rule.h>
 
 #if LUA_VERSION_NUM == 501
 #define lua_rawlen lua_objlen
@@ -196,6 +200,132 @@ static int opt_bool_field(lua_State *L, int idx, const char *name, int *present)
 	if (present)
 		*present = 1;
 	return v;
+}
+
+static int parse_family_value(lua_State *L, int idx, int def)
+{
+	if (lua_isnoneornil(L, idx))
+		return def;
+	if (lua_isnumber(L, idx))
+		return (int)luaL_checkinteger(L, idx);
+	if (lua_isstring(L, idx)) {
+		const char *s = lua_tostring(L, idx);
+		if (!strcmp(s, "inet") || !strcmp(s, "ipv4"))
+			return AF_INET;
+		if (!strcmp(s, "inet6") || !strcmp(s, "ipv6"))
+			return AF_INET6;
+	}
+	return luaL_error(L, "invalid address family");
+}
+
+static int opt_family_field(lua_State *L, int idx, const char *name, int def)
+{
+	int family;
+
+	lua_getfield(L, idx, name);
+	family = parse_family_value(L, -1, def);
+	lua_pop(L, 1);
+	return family;
+}
+
+static uint32_t check_table_value(lua_State *L, int idx)
+{
+	if (lua_isnumber(L, idx)) {
+		lua_Integer v = luaL_checkinteger(L, idx);
+		if (v < 0 || v > 0xffffffffLL)
+			luaL_error(L, "route table out of uint32 range");
+		return (uint32_t)v;
+	}
+	if (lua_isstring(L, idx)) {
+		const char *s = lua_tostring(L, idx);
+		int table = rtnl_route_str2table(s);
+
+		if (table >= 0)
+			return (uint32_t)table;
+		if (!strcmp(s, "local"))
+			return RT_TABLE_LOCAL;
+		if (!strcmp(s, "main"))
+			return RT_TABLE_MAIN;
+		if (!strcmp(s, "default"))
+			return RT_TABLE_DEFAULT;
+	}
+	return luaL_error(L, "invalid route table");
+}
+
+static int opt_table_field(lua_State *L, int idx, const char *name,
+			  uint32_t def, uint32_t *out)
+{
+	lua_getfield(L, idx, name);
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		*out = def;
+		return 0;
+	}
+
+	*out = check_table_value(L, -1);
+	lua_pop(L, 1);
+	return 1;
+}
+
+static int opt_addr_field(lua_State *L, int idx, const char *name,
+			 const char *alias, struct nl_addr **out)
+{
+	const char *s;
+	int err;
+
+	s = opt_string_field(L, idx, name);
+	if (!s && alias)
+		s = opt_string_field(L, idx, alias);
+	if (!s)
+		return 0;
+
+	err = nl_addr_parse(s, AF_UNSPEC, out);
+	if (err < 0)
+		return err;
+
+	return 1;
+}
+
+static void push_addr_string(lua_State *L, struct nl_addr *addr)
+{
+	char buf[128];
+
+	if (!addr) {
+		lua_pushnil(L);
+		return;
+	}
+
+	lua_pushstring(L, nl_addr2str(addr, buf, sizeof(buf)));
+}
+
+static const char *ifindex_to_name(int ifindex, char *buf, size_t len)
+{
+	struct nl_sock *sk = NULL;
+	struct nl_cache *cache = NULL;
+	struct rtnl_link *link = NULL;
+	const char *name = NULL;
+
+	if (open_route_socket(&sk) < 0)
+		return NULL;
+	if (rtnl_link_alloc_cache(sk, AF_UNSPEC, &cache) < 0)
+		goto out;
+
+	link = rtnl_link_get(cache, ifindex);
+	if (!link)
+		goto out;
+
+	name = rtnl_link_get_name(link);
+	if (name)
+		snprintf(buf, len, "%s", name);
+
+out:
+	if (link)
+		rtnl_link_put(link);
+	if (cache)
+		nl_cache_free(cache);
+	if (sk)
+		nl_socket_free(sk);
+	return name ? buf : NULL;
 }
 
 static int parse_ipv4_u32(const char *s, uint32_t *out)
@@ -743,6 +873,709 @@ static int l_gretap_add(lua_State *L)
 	return add_gre_common(L, 1);
 }
 
+struct route_metric_def {
+	const char *name;
+	int id;
+};
+
+static const struct route_metric_def route_metrics[] = {
+	{ "mtu", RTAX_MTU },
+	{ "advmss", RTAX_ADVMSS },
+	{ "rtt", RTAX_RTT },
+	{ "rttvar", RTAX_RTTVAR },
+	{ "window", RTAX_WINDOW },
+	{ "cwnd", RTAX_CWND },
+	{ "ssthresh", RTAX_SSTHRESH },
+	{ "hoplimit", RTAX_HOPLIMIT },
+	{ "initcwnd", RTAX_INITCWND },
+	{ "initrwnd", RTAX_INITRWND },
+	{ "rto_min", RTAX_RTO_MIN },
+	{ NULL, 0 }
+};
+
+static int set_route_metrics(lua_State *L, int idx, struct rtnl_route *route)
+{
+	const struct route_metric_def *metric;
+	uint32_t value;
+	int metrics_idx;
+	int err;
+
+	lua_getfield(L, idx, "metrics");
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		return 0;
+	}
+	luaL_checktype(L, -1, LUA_TTABLE);
+	metrics_idx = abs_index(L, -1);
+
+	for (metric = route_metrics; metric->name; metric++) {
+		if (opt_u32_field(L, metrics_idx, metric->name, &value)) {
+			err = rtnl_route_set_metric(route, metric->id, value);
+			if (err < 0) {
+				lua_pop(L, 1);
+				return err;
+			}
+		}
+	}
+
+	lua_pop(L, 1);
+	return 0;
+}
+
+static int parse_route(lua_State *L, int idx, struct nl_sock *sk,
+		      struct rtnl_route **out)
+{
+	struct rtnl_route *route = NULL;
+	struct rtnl_nexthop *nh = NULL;
+	struct nl_addr *dst = NULL, *src = NULL, *pref_src = NULL, *gateway = NULL;
+	uint32_t value;
+	uint8_t u8;
+	int family = AF_UNSPEC;
+	int explicit_family;
+	int err = 0;
+	int have_nh = 0;
+
+	idx = abs_index(L, idx);
+	luaL_checktype(L, idx, LUA_TTABLE);
+
+	route = rtnl_route_alloc();
+	if (!route)
+		return -NLE_NOMEM;
+
+	explicit_family = opt_family_field(L, idx, "family", AF_UNSPEC);
+
+	err = opt_addr_field(L, idx, "dst", NULL, &dst);
+	if (err < 0)
+		goto out;
+	if (dst) {
+		family = nl_addr_get_family(dst);
+		err = rtnl_route_set_dst(route, dst);
+		if (err < 0)
+			goto out;
+	}
+
+	err = opt_addr_field(L, idx, "src", NULL, &src);
+	if (err < 0)
+		goto out;
+	if (src) {
+		if (family == AF_UNSPEC)
+			family = nl_addr_get_family(src);
+		err = rtnl_route_set_src(route, src);
+		if (err < 0)
+			goto out;
+	}
+
+	err = opt_addr_field(L, idx, "pref_src", "prefsrc", &pref_src);
+	if (err < 0)
+		goto out;
+	if (pref_src) {
+		if (family == AF_UNSPEC)
+			family = nl_addr_get_family(pref_src);
+		err = rtnl_route_set_pref_src(route, pref_src);
+		if (err < 0)
+			goto out;
+	}
+
+	err = opt_addr_field(L, idx, "gateway", "via", &gateway);
+	if (err < 0)
+		goto out;
+	if (gateway && family == AF_UNSPEC)
+		family = nl_addr_get_family(gateway);
+
+	if (explicit_family != AF_UNSPEC)
+		family = explicit_family;
+	if (family == AF_UNSPEC)
+		family = AF_INET;
+
+	if (!dst) {
+		err = nl_addr_parse(family == AF_INET6 ? "::/0" : "0.0.0.0/0",
+				    AF_UNSPEC, &dst);
+		if (err < 0)
+			goto out;
+		err = rtnl_route_set_dst(route, dst);
+		if (err < 0)
+			goto out;
+	}
+
+	err = rtnl_route_set_family(route, (uint8_t)family);
+	if (err < 0)
+		goto out;
+
+	opt_table_field(L, idx, "table", RT_TABLE_MAIN, &value);
+	rtnl_route_set_table(route, value);
+
+	if (opt_u32_field(L, idx, "metric", &value))
+		rtnl_route_set_priority(route, value);
+	if (opt_u8_field(L, idx, "scope", &u8))
+		rtnl_route_set_scope(route, u8);
+	if (opt_u8_field(L, idx, "protocol", &u8))
+		rtnl_route_set_protocol(route, u8);
+	if (opt_u8_field(L, idx, "type", &u8)) {
+		err = rtnl_route_set_type(route, u8);
+		if (err < 0)
+			goto out;
+	}
+
+	err = set_route_metrics(L, idx, route);
+	if (err < 0)
+		goto out;
+
+	if (gateway || opt_string_field(L, idx, "dev")) {
+		nh = rtnl_route_nh_alloc();
+		if (!nh) {
+			err = -NLE_NOMEM;
+			goto out;
+		}
+
+		if (gateway)
+			rtnl_route_nh_set_gateway(nh, gateway);
+
+		{
+			const char *dev = opt_string_field(L, idx, "dev");
+			if (dev) {
+				int ifindex;
+				err = get_ifindex_by_name(sk, dev, &ifindex);
+				if (err < 0)
+					goto out;
+				rtnl_route_nh_set_ifindex(nh, ifindex);
+			}
+		}
+
+		rtnl_route_add_nexthop(route, nh);
+		nh = NULL;
+		have_nh = 1;
+	}
+
+	if (!have_nh && opt_string_field(L, idx, "dev")) {
+		err = -NLE_INVAL;
+		goto out;
+	}
+
+	*out = route;
+	route = NULL;
+
+out:
+	if (nh)
+		rtnl_route_nh_free(nh);
+	if (route)
+		rtnl_route_put(route);
+	if (gateway)
+		nl_addr_put(gateway);
+	if (pref_src)
+		nl_addr_put(pref_src);
+	if (src)
+		nl_addr_put(src);
+	if (dst)
+		nl_addr_put(dst);
+	return err;
+}
+
+static int l_route_add(lua_State *L)
+{
+	struct nl_sock *sk = NULL;
+	struct rtnl_route *route = NULL;
+	int err;
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = parse_route(L, 1, sk, &route);
+	if (err >= 0)
+		err = rtnl_route_add(sk, route, NLM_F_CREATE | NLM_F_EXCL);
+
+	if (route)
+		rtnl_route_put(route);
+	if (sk)
+		nl_socket_free(sk);
+
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static int l_route_del(lua_State *L)
+{
+	struct nl_sock *sk = NULL;
+	struct rtnl_route *route = NULL;
+	int err;
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = parse_route(L, 1, sk, &route);
+	if (err >= 0)
+		err = rtnl_route_delete(sk, route, 0);
+
+	if (route)
+		rtnl_route_put(route);
+	if (sk)
+		nl_socket_free(sk);
+
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static void push_route_metrics(lua_State *L, struct rtnl_route *route)
+{
+	const struct route_metric_def *metric;
+	uint32_t value;
+
+	lua_newtable(L);
+	for (metric = route_metrics; metric->name; metric++) {
+		if (rtnl_route_get_metric(route, metric->id, &value) == 0) {
+			lua_pushinteger(L, value);
+			lua_setfield(L, -2, metric->name);
+		}
+	}
+}
+
+static void push_route_table(lua_State *L, struct rtnl_route *route)
+{
+	struct nl_addr *addr;
+	int n_nh, i;
+
+	lua_newtable(L);
+
+	addr = rtnl_route_get_dst(route);
+	if (addr) {
+		char buf[128];
+		const char *dst = nl_addr2str(addr, buf, sizeof(buf));
+		if (!strcmp(dst, "none"))
+			lua_pushstring(L, rtnl_route_get_family(route) == AF_INET6 ?
+				       "::/0" : "0.0.0.0/0");
+		else
+			lua_pushstring(L, dst);
+		lua_setfield(L, -2, "dst");
+	}
+
+	lua_pushinteger(L, rtnl_route_get_table(route));
+	lua_setfield(L, -2, "table");
+	lua_pushinteger(L, rtnl_route_get_family(route));
+	lua_setfield(L, -2, "family");
+	lua_pushinteger(L, rtnl_route_get_scope(route));
+	lua_setfield(L, -2, "scope");
+	lua_pushinteger(L, rtnl_route_get_protocol(route));
+	lua_setfield(L, -2, "protocol");
+	lua_pushinteger(L, rtnl_route_get_type(route));
+	lua_setfield(L, -2, "type");
+	lua_pushinteger(L, rtnl_route_get_priority(route));
+	lua_setfield(L, -2, "metric");
+
+	addr = rtnl_route_get_pref_src(route);
+	if (addr) {
+		push_addr_string(L, addr);
+		lua_setfield(L, -2, "pref_src");
+	}
+	addr = rtnl_route_get_src(route);
+	if (addr) {
+		push_addr_string(L, addr);
+		lua_setfield(L, -2, "src");
+	}
+
+	push_route_metrics(L, route);
+	lua_setfield(L, -2, "metrics");
+
+	lua_newtable(L);
+	n_nh = rtnl_route_get_nnexthops(route);
+	for (i = 0; i < n_nh; i++) {
+		struct rtnl_nexthop *nh = rtnl_route_nexthop_n(route, i);
+		char ifname[IFNAMSIZ];
+		int ifindex;
+
+		lua_newtable(L);
+		ifindex = rtnl_route_nh_get_ifindex(nh);
+		if (ifindex > 0) {
+			lua_pushinteger(L, ifindex);
+			lua_setfield(L, -2, "ifindex");
+			if (ifindex_to_name(ifindex, ifname, sizeof(ifname))) {
+				lua_pushstring(L, ifname);
+				lua_setfield(L, -2, "dev");
+			}
+		}
+		addr = rtnl_route_nh_get_gateway(nh);
+		if (addr) {
+			push_addr_string(L, addr);
+			lua_setfield(L, -2, "gateway");
+		}
+		lua_pushinteger(L, rtnl_route_nh_get_weight(nh));
+		lua_setfield(L, -2, "weight");
+		lua_rawseti(L, -2, i + 1);
+	}
+	lua_setfield(L, -2, "nexthops");
+
+	if (n_nh > 0) {
+		struct rtnl_nexthop *nh = rtnl_route_nexthop_n(route, 0);
+		char ifname[IFNAMSIZ];
+		int ifindex = rtnl_route_nh_get_ifindex(nh);
+		addr = rtnl_route_nh_get_gateway(nh);
+		if (addr) {
+			push_addr_string(L, addr);
+			lua_setfield(L, -2, "gateway");
+		}
+		if (ifindex > 0 && ifindex_to_name(ifindex, ifname, sizeof(ifname))) {
+			lua_pushstring(L, ifname);
+			lua_setfield(L, -2, "dev");
+		}
+	}
+}
+
+static int route_matches_filter(struct rtnl_route *route, int have_table,
+			       uint32_t table, int family, int ifindex)
+{
+	int i, n_nh;
+
+	if (family != AF_UNSPEC && rtnl_route_get_family(route) != family)
+		return 0;
+	if (have_table && rtnl_route_get_table(route) != table)
+		return 0;
+	if (ifindex <= 0)
+		return 1;
+
+	n_nh = rtnl_route_get_nnexthops(route);
+	for (i = 0; i < n_nh; i++) {
+		struct rtnl_nexthop *nh = rtnl_route_nexthop_n(route, i);
+		if (rtnl_route_nh_get_ifindex(nh) == ifindex)
+			return 1;
+	}
+
+	return 0;
+}
+
+static int l_route_list(lua_State *L)
+{
+	int filter = lua_istable(L, 1) ? abs_index(L, 1) : 0;
+	struct nl_sock *sk = NULL;
+	struct nl_cache *cache = NULL;
+	struct nl_object *obj;
+	uint32_t table = 0;
+	int have_table = 0;
+	int family = AF_UNSPEC;
+	int ifindex = 0;
+	int err;
+	int i = 1;
+
+	if (filter) {
+		have_table = opt_table_field(L, filter, "table", 0, &table);
+		family = opt_family_field(L, filter, "family", AF_UNSPEC);
+		{
+			const char *dev = opt_string_field(L, filter, "dev");
+			if (dev) {
+				err = open_route_socket(&sk);
+				if (err < 0)
+					return push_nl_error(L, err);
+				err = get_ifindex_by_name(sk, dev, &ifindex);
+				if (err < 0) {
+					nl_socket_free(sk);
+					return push_nl_error(L, err);
+				}
+				nl_socket_free(sk);
+				sk = NULL;
+			}
+		}
+	}
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = rtnl_route_alloc_cache(sk, family, 0, &cache);
+	if (err < 0)
+		goto out;
+
+	lua_newtable(L);
+	for (obj = nl_cache_get_first(cache); obj; obj = nl_cache_get_next(obj)) {
+		struct rtnl_route *route = (struct rtnl_route *)obj;
+		if (!route_matches_filter(route, have_table, table, family, ifindex))
+			continue;
+		push_route_table(L, route);
+		lua_rawseti(L, -2, i++);
+	}
+
+out:
+	if (cache)
+		nl_cache_free(cache);
+	if (sk)
+		nl_socket_free(sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+	return 1;
+}
+
+static int opt_u32_alias_field(lua_State *L, int idx, const char *name,
+			      const char *alias, uint32_t *out)
+{
+	if (opt_u32_field(L, idx, name, out))
+		return 1;
+	if (alias && opt_u32_field(L, idx, alias, out))
+		return 1;
+	return 0;
+}
+
+static int parse_rule(lua_State *L, int idx, struct rtnl_rule **out, int for_add)
+{
+	struct rtnl_rule *rule = NULL;
+	struct nl_addr *src = NULL, *dst = NULL;
+	uint32_t value;
+	uint8_t u8;
+	int family;
+	int err = 0;
+	int have_priority;
+	int have_table;
+	int have_action;
+
+	idx = abs_index(L, idx);
+	luaL_checktype(L, idx, LUA_TTABLE);
+
+	rule = rtnl_rule_alloc();
+	if (!rule)
+		return -NLE_NOMEM;
+
+	family = opt_family_field(L, idx, "family", AF_UNSPEC);
+
+	err = opt_addr_field(L, idx, "src", NULL, &src);
+	if (err < 0)
+		goto out;
+	if (src) {
+		if (family == AF_UNSPEC)
+			family = nl_addr_get_family(src);
+		err = rtnl_rule_set_src(rule, src);
+		if (err < 0)
+			goto out;
+	}
+
+	err = opt_addr_field(L, idx, "dst", NULL, &dst);
+	if (err < 0)
+		goto out;
+	if (dst) {
+		if (family == AF_UNSPEC)
+			family = nl_addr_get_family(dst);
+		err = rtnl_rule_set_dst(rule, dst);
+		if (err < 0)
+			goto out;
+	}
+
+	if (family == AF_UNSPEC)
+		family = AF_INET;
+	rtnl_rule_set_family(rule, family);
+
+	have_priority = opt_u32_alias_field(L, idx, "priority", "prio", &value);
+	if (!have_priority)
+		luaL_error(L, "rule priority is required");
+	rtnl_rule_set_prio(rule, value);
+
+	have_table = opt_table_field(L, idx, "table", 0, &value);
+	if (have_table)
+		rtnl_rule_set_table(rule, value);
+
+	have_action = opt_u8_field(L, idx, "action", &u8);
+	if (have_action)
+		rtnl_rule_set_action(rule, u8);
+	if (for_add && !have_table && !have_action)
+		luaL_error(L, "rule table or action is required");
+
+	if (opt_u32_alias_field(L, idx, "mark", "fwmark", &value))
+		rtnl_rule_set_mark(rule, value);
+	if (opt_u32_field(L, idx, "mask", &value))
+		rtnl_rule_set_mask(rule, value);
+	if (opt_u8_field(L, idx, "dsfield", &u8))
+		rtnl_rule_set_dsfield(rule, u8);
+
+	{
+		const char *ifname = opt_string_field(L, idx, "iif");
+		if (ifname) {
+			err = rtnl_rule_set_iif(rule, ifname);
+			if (err < 0)
+				goto out;
+		}
+		ifname = opt_string_field(L, idx, "oif");
+		if (ifname) {
+			err = rtnl_rule_set_oif(rule, ifname);
+			if (err < 0)
+				goto out;
+		}
+	}
+
+	*out = rule;
+	rule = NULL;
+
+out:
+	if (rule)
+		rtnl_rule_put(rule);
+	if (dst)
+		nl_addr_put(dst);
+	if (src)
+		nl_addr_put(src);
+	return err;
+}
+
+static int l_rule_add(lua_State *L)
+{
+	struct nl_sock *sk = NULL;
+	struct rtnl_rule *rule = NULL;
+	int err;
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = parse_rule(L, 1, &rule, 1);
+	if (err >= 0)
+		err = rtnl_rule_add(sk, rule, NLM_F_CREATE | NLM_F_EXCL);
+
+	if (rule)
+		rtnl_rule_put(rule);
+	if (sk)
+		nl_socket_free(sk);
+
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static int l_rule_del(lua_State *L)
+{
+	struct nl_sock *sk = NULL;
+	struct rtnl_rule *rule = NULL;
+	int err;
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = parse_rule(L, 1, &rule, 0);
+	if (err >= 0)
+		err = rtnl_rule_delete(sk, rule, 0);
+
+	if (rule)
+		rtnl_rule_put(rule);
+	if (sk)
+		nl_socket_free(sk);
+
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static void push_family_name(lua_State *L, int family)
+{
+	if (family == AF_INET)
+		lua_pushliteral(L, "inet");
+	else if (family == AF_INET6)
+		lua_pushliteral(L, "inet6");
+	else
+		lua_pushinteger(L, family);
+}
+
+static void push_rule_table(lua_State *L, struct rtnl_rule *rule)
+{
+	struct nl_addr *addr;
+	char *ifname;
+
+	lua_newtable(L);
+
+	lua_pushinteger(L, rtnl_rule_get_prio(rule));
+	lua_setfield(L, -2, "priority");
+	lua_pushinteger(L, rtnl_rule_get_table(rule));
+	lua_setfield(L, -2, "table");
+	push_family_name(L, rtnl_rule_get_family(rule));
+	lua_setfield(L, -2, "family");
+	lua_pushinteger(L, rtnl_rule_get_mark(rule));
+	lua_setfield(L, -2, "mark");
+	lua_pushinteger(L, rtnl_rule_get_mask(rule));
+	lua_setfield(L, -2, "mask");
+	lua_pushinteger(L, rtnl_rule_get_dsfield(rule));
+	lua_setfield(L, -2, "dsfield");
+	lua_pushinteger(L, rtnl_rule_get_action(rule));
+	lua_setfield(L, -2, "action");
+
+	addr = rtnl_rule_get_src(rule);
+	if (addr) {
+		push_addr_string(L, addr);
+		lua_setfield(L, -2, "src");
+	}
+	addr = rtnl_rule_get_dst(rule);
+	if (addr) {
+		push_addr_string(L, addr);
+		lua_setfield(L, -2, "dst");
+	}
+	ifname = rtnl_rule_get_iif(rule);
+	if (ifname) {
+		lua_pushstring(L, ifname);
+		lua_setfield(L, -2, "iif");
+	}
+	ifname = rtnl_rule_get_oif(rule);
+	if (ifname) {
+		lua_pushstring(L, ifname);
+		lua_setfield(L, -2, "oif");
+	}
+}
+
+static int rule_matches_filter(struct rtnl_rule *rule, int family,
+			      int have_table, uint32_t table,
+			      int have_prio, uint32_t prio,
+			      int have_mark, uint32_t mark)
+{
+	if (family != AF_UNSPEC && rtnl_rule_get_family(rule) != family)
+		return 0;
+	if (have_table && rtnl_rule_get_table(rule) != table)
+		return 0;
+	if (have_prio && rtnl_rule_get_prio(rule) != prio)
+		return 0;
+	if (have_mark && rtnl_rule_get_mark(rule) != mark)
+		return 0;
+	return 1;
+}
+
+static int l_rule_list(lua_State *L)
+{
+	int filter = lua_istable(L, 1) ? abs_index(L, 1) : 0;
+	struct nl_sock *sk = NULL;
+	struct nl_cache *cache = NULL;
+	struct nl_object *obj;
+	uint32_t table = 0, prio = 0, mark = 0;
+	int have_table = 0, have_prio = 0, have_mark = 0;
+	int family = AF_UNSPEC;
+	int err;
+	int i = 1;
+
+	if (filter) {
+		have_table = opt_table_field(L, filter, "table", 0, &table);
+		have_prio = opt_u32_alias_field(L, filter, "priority", "prio", &prio);
+		have_mark = opt_u32_alias_field(L, filter, "mark", "fwmark", &mark);
+		family = opt_family_field(L, filter, "family", AF_UNSPEC);
+	}
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = rtnl_rule_alloc_cache(sk, family, &cache);
+	if (err < 0)
+		goto out;
+
+	lua_newtable(L);
+	for (obj = nl_cache_get_first(cache); obj; obj = nl_cache_get_next(obj)) {
+		struct rtnl_rule *rule = (struct rtnl_rule *)obj;
+		if (!rule_matches_filter(rule, family, have_table, table,
+					 have_prio, prio, have_mark, mark))
+			continue;
+		push_rule_table(L, rule);
+		lua_rawseti(L, -2, i++);
+	}
+
+out:
+	if (cache)
+		nl_cache_free(cache);
+	if (sk)
+		nl_socket_free(sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+	return 1;
+}
+
 static const luaL_Reg rtnl_fns[] = {
 	{ "addr_add", l_addr_add },
 	{ "addr_del", l_addr_del },
@@ -754,6 +1587,12 @@ static const luaL_Reg rtnl_fns[] = {
 	{ "link_exists", l_link_exists },
 	{ "link_set_master", l_link_set_master },
 	{ "link_set_up", l_link_set_up },
+	{ "route_add", l_route_add },
+	{ "route_del", l_route_del },
+	{ "route_list", l_route_list },
+	{ "rule_add", l_rule_add },
+	{ "rule_del", l_rule_del },
+	{ "rule_list", l_rule_list },
 	{ NULL, NULL }
 };
 
