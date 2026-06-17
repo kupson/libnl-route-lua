@@ -10,7 +10,11 @@ local names = {
 
 local route_table = 100
 local default_route_table = 101
+local alias_route_table = 102
+local ipv6_route_table = 103
 local rule_priority = 10100
+local alias_rule_priority = 10101
+local ipv6_rule_priority = 10102
 
 local function assert_error_tuple(...)
 	local values = { ... }
@@ -21,12 +25,54 @@ end
 
 local function cleanup()
 	rtnl.rule_del({
+		prio = alias_rule_priority,
+		table = alias_route_table,
+		family = "inet",
+		dst = "10.202.0.0/24",
+		fwmark = 43,
+		mask = 255,
+		iif = names.gre,
+		oif = names.gre,
+		dsfield = 16,
+	})
+	rtnl.rule_del({
+		priority = ipv6_rule_priority,
+		table = ipv6_route_table,
+		family = "inet6",
+		src = "2001:db8:200::/64",
+		mark = 44,
+		mask = 255,
+	})
+	rtnl.rule_del({
 		priority = rule_priority,
 		table = route_table,
 		family = "inet",
 		src = "10.200.0.0/24",
 		mark = 42,
 		mask = 255,
+	})
+	rtnl.route_del({
+		dst = "10.202.0.0/24",
+		table = alias_route_table,
+		dev = names.gre,
+		metric = 60,
+		prefsrc = "10.200.0.1",
+		scope = 253,
+		protocol = 4,
+		type = 1,
+	})
+	rtnl.route_del({
+		dst = "2001:db8:201::/64",
+		table = ipv6_route_table,
+		dev = names.bridge,
+		metric = 65,
+		family = "inet6",
+	})
+	rtnl.route_del({
+		table = ipv6_route_table,
+		dev = names.bridge,
+		metric = 76,
+		family = "inet6",
 	})
 	rtnl.route_del({
 		dst = "10.201.0.0/24",
@@ -74,6 +120,21 @@ local function find_entry(entries, predicate)
 		end
 	end
 	return nil
+end
+
+local function prepare_gre()
+	assert.is_true(rtnl.gre_add(names.gre, {
+		local_addr = "192.0.2.1",
+		remote_addr = "192.0.2.2",
+	}))
+	require_link(names.gre)
+	assert.is_true(rtnl.link_set_up(names.gre, true))
+end
+
+local function prepare_bridge()
+	assert.is_true(rtnl.bridge_add(names.bridge))
+	require_link(names.bridge)
+	assert.is_true(rtnl.link_set_up(names.bridge, true))
 end
 
 describe("rtnl Lua binding", function()
@@ -170,12 +231,7 @@ describe("rtnl Lua binding", function()
 	end)
 
 	it("adds and deletes point-to-point addresses", function()
-		assert.is_true(rtnl.gre_add(names.gre, {
-			local_addr = "192.0.2.1",
-			remote_addr = "192.0.2.2",
-		}))
-		require_link(names.gre)
-		assert.is_true(rtnl.link_set_up(names.gre, true))
+		prepare_gre()
 
 		assert.is_true(rtnl.addr_add(names.gre, "10.123.0.1/30", {
 			peer = "10.123.0.2",
@@ -205,12 +261,18 @@ describe("rtnl Lua binding", function()
 		assert.is_nil(output:find("10.123.0.5", 1, true))
 	end)
 
+	it("adds and deletes IPv6 addresses", function()
+		prepare_bridge()
+		assert.is_true(rtnl.addr_add(names.bridge, "2001:db8:123::1/64"))
+
+		local output = command_output("ip -6 addr show dev " .. names.bridge)
+		assert.is_not_nil(output:find("2001:db8:123::1", 1, true))
+
+		assert.is_true(rtnl.addr_del(names.bridge, "2001:db8:123::1/64"))
+	end)
+
 	it("adds, lists, and deletes routes", function()
-		assert.is_true(rtnl.gre_add(names.gre, {
-			local_addr = "192.0.2.1",
-			remote_addr = "192.0.2.2",
-		}))
-		assert.is_true(rtnl.link_set_up(names.gre, true))
+		prepare_gre()
 		assert.is_true(rtnl.addr_add(names.gre, "10.200.0.1/30", {
 			peer = "10.200.0.2",
 		}))
@@ -222,6 +284,13 @@ describe("rtnl Lua binding", function()
 			gateway = "10.200.0.2",
 			metric = 50,
 			metrics = { mtu = 1400 },
+		}))
+		assert_error_tuple(rtnl.route_add({
+			dst = "10.201.0.0/24",
+			table = route_table,
+			dev = names.gre,
+			gateway = "10.200.0.2",
+			metric = 50,
 		}))
 
 		local routes = assert(rtnl.route_list({ table = route_table, family = "inet", dev = names.gre }))
@@ -264,6 +333,97 @@ describe("rtnl Lua binding", function()
 			dev = names.gre,
 			metric = 75,
 			family = "inet",
+		}))
+	end)
+
+	it("supports route aliases, selectors, and additional metrics", function()
+		prepare_gre()
+		assert.is_true(rtnl.addr_add(names.gre, "10.200.0.1/24"))
+
+		assert.is_true(rtnl.route_add({
+			dst = "10.202.0.0/24",
+			table = alias_route_table,
+			dev = names.gre,
+			metric = 60,
+			prefsrc = "10.200.0.1",
+			scope = 253,
+			protocol = 4,
+			type = 1,
+			metrics = {
+				mtu = 1400,
+				advmss = 1360,
+				initcwnd = 10,
+				initrwnd = 10,
+			},
+		}))
+
+		local routes = assert(rtnl.route_list({ table = alias_route_table, family = "inet", dev = names.gre }))
+		local route = find_entry(routes, function(entry)
+			return entry.dst == "10.202.0.0/24" and entry.metric == 60
+		end)
+		assert.is_table(route)
+		assert.are.equal("10.200.0.1", route.pref_src)
+		assert.are.equal(253, route.scope)
+		assert.are.equal(4, route.protocol)
+		assert.are.equal(1, route.type)
+		assert.are.equal(1400, route.metrics.mtu)
+		assert.are.equal(1360, route.metrics.advmss)
+
+		assert.is_true(rtnl.route_del({
+			dst = "10.202.0.0/24",
+			table = alias_route_table,
+			dev = names.gre,
+			metric = 60,
+			prefsrc = "10.200.0.1",
+			scope = 253,
+			protocol = 4,
+			type = 1,
+		}))
+	end)
+
+	it("adds, lists, and deletes IPv6 routes", function()
+		prepare_bridge()
+		assert.is_true(rtnl.addr_add(names.bridge, "2001:db8:200::1/64"))
+
+		assert.is_true(rtnl.route_add({
+			dst = "2001:db8:201::/64",
+			table = ipv6_route_table,
+			dev = names.bridge,
+			metric = 65,
+			family = "inet6",
+		}))
+
+		local routes = assert(rtnl.route_list({ table = ipv6_route_table, family = "inet6", dev = names.bridge }))
+		local route = find_entry(routes, function(entry)
+			return entry.dst == "2001:db8:201::/64" and entry.metric == 65
+				and entry.dev == names.bridge
+		end)
+		assert.is_table(route)
+
+		assert.is_true(rtnl.route_del({
+			dst = "2001:db8:201::/64",
+			table = ipv6_route_table,
+			dev = names.bridge,
+			metric = 65,
+			family = "inet6",
+		}))
+
+		assert.is_true(rtnl.route_add({
+			table = ipv6_route_table,
+			dev = names.bridge,
+			metric = 76,
+			family = "inet6",
+		}))
+		routes = assert(rtnl.route_list({ table = ipv6_route_table, family = "inet6", dev = names.bridge }))
+		route = find_entry(routes, function(entry)
+			return entry.dst == "::/0" and entry.metric == 76
+		end)
+		assert.is_table(route)
+		assert.is_true(rtnl.route_del({
+			table = ipv6_route_table,
+			dev = names.bridge,
+			metric = 76,
+			family = "inet6",
 		}))
 	end)
 
@@ -311,6 +471,88 @@ describe("rtnl Lua binding", function()
 		assert.is_nil(rule)
 	end)
 
+	it("supports rule aliases and extra selectors", function()
+		prepare_gre()
+
+		assert.is_true(rtnl.rule_add({
+			prio = alias_rule_priority,
+			table = alias_route_table,
+			family = "inet",
+			dst = "10.202.0.0/24",
+			fwmark = 43,
+			mask = 255,
+			iif = names.gre,
+			oif = names.gre,
+			dsfield = 16,
+		}))
+
+		local rules = assert(rtnl.rule_list({
+			family = "inet",
+			table = alias_route_table,
+			prio = alias_rule_priority,
+			fwmark = 43,
+		}))
+		local rule = find_entry(rules, function(entry)
+			return entry.priority == alias_rule_priority and entry.table == alias_route_table
+				and entry.dst == "10.202.0.0/24" and entry.mark == 43
+				and entry.iif == names.gre and entry.oif == names.gre
+				and entry.dsfield == 16
+		end)
+		assert.is_table(rule)
+
+		assert.is_true(rtnl.rule_del({
+			prio = alias_rule_priority,
+			table = alias_route_table,
+			family = "inet",
+			dst = "10.202.0.0/24",
+			fwmark = 43,
+			mask = 255,
+			iif = names.gre,
+			oif = names.gre,
+			dsfield = 16,
+		}))
+	end)
+
+	it("adds, lists, and deletes IPv6 policy rules", function()
+		assert.is_true(rtnl.rule_add({
+			priority = ipv6_rule_priority,
+			table = ipv6_route_table,
+			family = "inet6",
+			src = "2001:db8:200::/64",
+			mark = 44,
+			mask = 255,
+		}))
+
+		local rules = assert(rtnl.rule_list({
+			family = "inet6",
+			table = ipv6_route_table,
+			priority = ipv6_rule_priority,
+			mark = 44,
+		}))
+		local rule = find_entry(rules, function(entry)
+			return entry.priority == ipv6_rule_priority and entry.table == ipv6_route_table
+				and entry.src == "2001:db8:200::/64" and entry.mark == 44
+		end)
+		assert.is_table(rule)
+
+		assert.is_true(rtnl.rule_del({
+			priority = ipv6_rule_priority,
+			table = ipv6_route_table,
+			family = "inet6",
+			src = "2001:db8:200::/64",
+			mark = 44,
+			mask = 255,
+		}))
+	end)
+
+	it("lists routes and rules without filters", function()
+		local routes = assert(rtnl.route_list())
+		local rules = assert(rtnl.rule_list())
+
+		assert.is_table(routes)
+		assert.is_table(rules)
+	end)
+
 	it("returns useful errors for duplicate and missing links", function()
 		assert.is_true(rtnl.bridge_add(names.bridge))
 		assert_error_tuple(rtnl.bridge_add(names.bridge))
@@ -331,9 +573,26 @@ describe("rtnl Lua binding", function()
 			dst = "not-a-prefix",
 			table = route_table,
 		}))
+		assert_error_tuple(rtnl.route_add({
+			dst = "10.203.0.0/24",
+			table = route_table,
+			dev = names.missing,
+		}))
+		assert.has_error(function()
+			rtnl.route_add({
+				dst = "10.203.0.0/24",
+				table = "not-a-table",
+			})
+		end, "invalid route table")
+		assert.has_error(function()
+			rtnl.route_list({ family = "not-a-family" })
+		end, "invalid address family")
 		assert.has_error(function()
 			rtnl.rule_add({ table = route_table })
 		end, "rule priority is required")
+		assert.has_error(function()
+			rtnl.rule_add({ priority = 1, table = "not-a-table" })
+		end, "invalid route table")
 	end)
 
 	it("can be inspected with iproute2 after lifecycle operations", function()
