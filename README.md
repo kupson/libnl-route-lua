@@ -70,14 +70,16 @@ package, relevant kernel support, and `CAP_NET_ADMIN`.
 
 - `addr_add(name, cidr, opts) -> true | nil, message, errno`
   Adds an IPv4 or IPv6 address to `name`.
-- `addr_del(name, cidr) -> true | nil, message, errno`
+- `addr_del(name, cidr, opts) -> true | nil, message, errno`
   Deletes an IPv4 or IPv6 address from `name`.
 
-The optional `addr_add()` table accepts:
+The optional `addr_add()` and `addr_del()` tables accept:
 
 - `replace` boolean, optional. Use netlink replace semantics instead of
-  exclusive create semantics.
-- `label` string, optional.
+  exclusive create semantics. Only used by `addr_add()`.
+- `label` string, optional. Only used by `addr_add()`.
+- `peer` or `peer_addr` address string, optional. Sets the peer address for
+  point-to-point interface addresses.
 
 ### Bridge and tunnel functions
 
@@ -122,6 +124,22 @@ assert(rtnl.addr_add("br-test", "2001:db8::10/128"))
 assert(rtnl.addr_del("br-test", "192.0.2.10/32"))
 assert(rtnl.addr_del("br-test", "2001:db8::10/128"))
 assert(rtnl.link_del("br-test"))
+```
+
+Point-to-point address:
+
+```lua
+assert(rtnl.gre_add("gre-test", {
+  local_addr = "192.0.2.1",
+  remote_addr = "192.0.2.2"
+}))
+assert(rtnl.addr_add("gre-test", "10.0.0.1/30", {
+  peer = "10.0.0.2"
+}))
+assert(rtnl.addr_del("gre-test", "10.0.0.1/30", {
+  peer = "10.0.0.2"
+}))
+assert(rtnl.link_del("gre-test"))
 ```
 
 Bridge membership:

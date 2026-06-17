@@ -228,6 +228,38 @@ static int set_ipgre_addr_field(lua_State *L, int idx, struct rtnl_link *link,
 	return setter(link, addr);
 }
 
+static int set_optional_addr_field(lua_State *L, int idx, struct rtnl_addr *addr,
+				  const char *field, const char *alias,
+				  int (*setter)(struct rtnl_addr *, struct nl_addr *),
+				  struct nl_addr **out)
+{
+	const char *s;
+	struct nl_addr *nladdr = NULL;
+	int err;
+
+	if (!idx)
+		return 0;
+
+	s = opt_string_field(L, idx, field);
+	if (!s && alias)
+		s = opt_string_field(L, idx, alias);
+	if (!s)
+		return 0;
+
+	err = nl_addr_parse(s, AF_UNSPEC, &nladdr);
+	if (err < 0)
+		return err;
+
+	err = setter(addr, nladdr);
+	if (err < 0) {
+		nl_addr_put(nladdr);
+		return err;
+	}
+
+	*out = nladdr;
+	return 0;
+}
+
 static int set_ipgre_u8_field(lua_State *L, int idx, struct rtnl_link *link,
 			     const char *field,
 			     int (*setter)(struct rtnl_link *, uint8_t))
@@ -298,6 +330,7 @@ static int l_addr_add(lua_State *L)
 	struct nl_sock *sk = NULL;
 	struct rtnl_addr *addr = NULL;
 	struct nl_addr *local = NULL;
+	struct nl_addr *peer = NULL;
 	int ifindex;
 	int flags = NLM_F_CREATE | NLM_F_EXCL;
 	int present;
@@ -338,11 +371,18 @@ static int l_addr_add(lua_State *L)
 		}
 	}
 
+	err = set_optional_addr_field(L, opts, addr, "peer", "peer_addr",
+				      rtnl_addr_set_peer, &peer);
+	if (err < 0)
+		goto out;
+
 	err = rtnl_addr_add(sk, addr, flags);
 
 out:
 	if (addr)
 		rtnl_addr_put(addr);
+	if (peer)
+		nl_addr_put(peer);
 	if (local)
 		nl_addr_put(local);
 	if (sk)
@@ -357,9 +397,11 @@ static int l_addr_del(lua_State *L)
 {
 	const char *ifname = luaL_checkstring(L, 1);
 	const char *cidr = luaL_checkstring(L, 2);
+	int opts = lua_istable(L, 3) ? abs_index(L, 3) : 0;
 	struct nl_sock *sk = NULL;
 	struct rtnl_addr *addr = NULL;
 	struct nl_addr *local = NULL;
+	struct nl_addr *peer = NULL;
 	int ifindex;
 	int err;
 
@@ -386,11 +428,18 @@ static int l_addr_del(lua_State *L)
 	if (err < 0)
 		goto out;
 
+	err = set_optional_addr_field(L, opts, addr, "peer", "peer_addr",
+				      rtnl_addr_set_peer, &peer);
+	if (err < 0)
+		goto out;
+
 	err = rtnl_addr_delete(sk, addr, 0);
 
 out:
 	if (addr)
 		rtnl_addr_put(addr);
+	if (peer)
+		nl_addr_put(peer);
 	if (local)
 		nl_addr_put(local);
 	if (sk)

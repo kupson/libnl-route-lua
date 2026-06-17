@@ -29,6 +29,13 @@ local function command_ok(command)
 	return ok == true or status == 0
 end
 
+local function command_output(command)
+	local handle = assert(io.popen(command))
+	local output = handle:read("*a")
+	handle:close()
+	return output
+end
+
 local function require_link(name)
 	assert.is_true(rtnl.link_exists(name))
 	assert.is_number(rtnl.ifindex(name))
@@ -122,6 +129,42 @@ describe("rtnl Lua binding", function()
 		assert.is_false(rtnl.link_exists(names.gretap))
 	end)
 
+	it("adds and deletes point-to-point addresses", function()
+		assert.is_true(rtnl.gre_add(names.gre, {
+			local_addr = "192.0.2.1",
+			remote_addr = "192.0.2.2",
+		}))
+		require_link(names.gre)
+		assert.is_true(rtnl.link_set_up(names.gre, true))
+
+		assert.is_true(rtnl.addr_add(names.gre, "10.123.0.1/30", {
+			peer = "10.123.0.2",
+		}))
+
+		local output = command_output("ip -4 addr show dev " .. names.gre)
+		assert.is_not_nil(output:find("10.123.0.1", 1, true))
+		assert.is_not_nil(output:find("peer 10.123.0.2", 1, true))
+
+		assert.is_true(rtnl.addr_del(names.gre, "10.123.0.1/30", {
+			peer = "10.123.0.2",
+		}))
+
+		assert.is_true(rtnl.addr_add(names.gre, "10.123.0.5/30", {
+			peer_addr = "10.123.0.6",
+		}))
+
+		output = command_output("ip -4 addr show dev " .. names.gre)
+		assert.is_not_nil(output:find("10.123.0.5", 1, true))
+		assert.is_not_nil(output:find("peer 10.123.0.6", 1, true))
+
+		assert.is_true(rtnl.addr_del(names.gre, "10.123.0.5/30", {
+			peer_addr = "10.123.0.6",
+		}))
+
+		output = command_output("ip -4 addr show dev " .. names.gre)
+		assert.is_nil(output:find("10.123.0.5", 1, true))
+	end)
+
 	it("returns useful errors for duplicate and missing links", function()
 		assert.is_true(rtnl.bridge_add(names.bridge))
 		assert_error_tuple(rtnl.bridge_add(names.bridge))
@@ -134,6 +177,9 @@ describe("rtnl Lua binding", function()
 		assert_error_tuple(rtnl.gre_add(names.gre, {
 			local_addr = "not-an-ip",
 			remote_addr = "192.0.2.2",
+		}))
+		assert_error_tuple(rtnl.addr_add(names.bridge, "192.0.2.10/32", {
+			peer = "not-an-address",
 		}))
 	end)
 
