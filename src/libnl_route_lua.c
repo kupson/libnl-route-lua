@@ -15,8 +15,10 @@
 #include <lua.h>
 #include <lauxlib.h>
 
+#include <netlink/attr.h>
 #include <netlink/cache.h>
 #include <netlink/errno.h>
+#include <netlink/msg.h>
 #include <netlink/netlink.h>
 #include <netlink/socket.h>
 #include <netlink/route/addr.h>
@@ -201,6 +203,114 @@ static int opt_bool_field(lua_State *L, int idx, const char *name, int *present)
 	if (present)
 		*present = 1;
 	return v;
+}
+
+static int opt_bool_alias_field(lua_State *L, int idx, const char *name,
+			       const char *alias, int *out)
+{
+	int present;
+	int value = opt_bool_field(L, idx, name, &present);
+
+	if (present) {
+		*out = value;
+		return 1;
+	}
+	if (!alias)
+		return 0;
+
+	value = opt_bool_field(L, idx, alias, &present);
+	if (!present)
+		return 0;
+
+	*out = value;
+	return 1;
+}
+
+static int link_flag_from_string(lua_State *L, const char *s)
+{
+	if (!strcmp(s, "up"))
+		return IFF_UP;
+	if (!strcmp(s, "broadcast"))
+		return IFF_BROADCAST;
+	if (!strcmp(s, "debug"))
+		return IFF_DEBUG;
+	if (!strcmp(s, "loopback"))
+		return IFF_LOOPBACK;
+	if (!strcmp(s, "pointopoint") || !strcmp(s, "point_to_point"))
+		return IFF_POINTOPOINT;
+	if (!strcmp(s, "notrailers"))
+		return IFF_NOTRAILERS;
+	if (!strcmp(s, "running"))
+		return IFF_RUNNING;
+	if (!strcmp(s, "noarp"))
+		return IFF_NOARP;
+	if (!strcmp(s, "promisc"))
+		return IFF_PROMISC;
+	if (!strcmp(s, "allmulti"))
+		return IFF_ALLMULTI;
+	if (!strcmp(s, "master"))
+		return IFF_MASTER;
+	if (!strcmp(s, "slave"))
+		return IFF_SLAVE;
+	if (!strcmp(s, "multicast"))
+		return IFF_MULTICAST;
+	if (!strcmp(s, "portsel"))
+		return IFF_PORTSEL;
+	if (!strcmp(s, "automedia"))
+		return IFF_AUTOMEDIA;
+	if (!strcmp(s, "dynamic"))
+		return IFF_DYNAMIC;
+	if (!strcmp(s, "lower_up"))
+		return IFF_LOWER_UP;
+	if (!strcmp(s, "dormant"))
+		return IFF_DORMANT;
+	if (!strcmp(s, "echo"))
+		return IFF_ECHO;
+	return luaL_error(L, "invalid link flag");
+}
+
+static unsigned int check_link_flags_value(lua_State *L, int idx)
+{
+	unsigned int flags = 0;
+
+	if (lua_isnumber(L, idx)) {
+		lua_Integer v = luaL_checkinteger(L, idx);
+		if (v < 0 || v > 0xffffffffLL)
+			luaL_error(L, "link flags out of uint32 range");
+		return (unsigned int)v;
+	}
+
+	if (lua_isstring(L, idx))
+		return (unsigned int)link_flag_from_string(L, lua_tostring(L, idx));
+
+	luaL_checktype(L, idx, LUA_TTABLE);
+	lua_pushnil(L);
+	while (lua_next(L, idx) != 0) {
+		if (lua_isstring(L, -1))
+			flags |= (unsigned int)link_flag_from_string(L, lua_tostring(L, -1));
+		else {
+			lua_Integer v = luaL_checkinteger(L, -1);
+			if (v < 0 || v > 0xffffffffLL)
+				luaL_error(L, "link flags out of uint32 range");
+			flags |= (unsigned int)v;
+		}
+		lua_pop(L, 1);
+	}
+	return flags;
+}
+
+static int opt_link_flags_field(lua_State *L, int idx, const char *name,
+			       unsigned int *out)
+{
+	lua_getfield(L, idx, name);
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		return 0;
+	}
+
+	*out = check_link_flags_value(L, abs_index(L, -1));
+	lua_pop(L, 1);
+	return 1;
 }
 
 static int check_scope_value(lua_State *L, int idx)
@@ -566,6 +676,96 @@ static void free_addr_extra_refs(struct addr_extra_refs *refs)
 		nl_addr_put(refs->peer);
 }
 
+static uint32_t seconds_to_ticks(uint32_t seconds)
+{
+	return seconds * 100;
+}
+
+static int put_bridge_attrs(lua_State *L, int opts, struct nl_msg *msg)
+{
+	struct nlattr *linkinfo;
+	struct nlattr *data;
+	uint32_t u32;
+	int bool_value;
+
+	linkinfo = nla_nest_start(msg, IFLA_LINKINFO);
+	if (!linkinfo)
+		return -NLE_NOMEM;
+
+	if (nla_put_string(msg, IFLA_INFO_KIND, "bridge") < 0)
+		goto nla_put_failure;
+
+	if (!opts)
+		goto out_linkinfo;
+
+	data = nla_nest_start(msg, IFLA_INFO_DATA);
+	if (!data)
+		goto nla_put_failure;
+
+	if (opt_bool_alias_field(L, opts, "stp", "stp_state", &bool_value)) {
+		u32 = bool_value ? 1 : 0;
+		if (nla_put_u32(msg, IFLA_BR_STP_STATE, u32) < 0)
+			goto nla_put_failure;
+	}
+	if (opt_u32_field(L, opts, "forward_delay", &u32) &&
+	    nla_put_u32(msg, IFLA_BR_FORWARD_DELAY, seconds_to_ticks(u32)) < 0)
+		goto nla_put_failure;
+	if (opt_u32_field(L, opts, "ageing_time", &u32) &&
+	    nla_put_u32(msg, IFLA_BR_AGEING_TIME, seconds_to_ticks(u32)) < 0)
+		goto nla_put_failure;
+	if (opt_bool_alias_field(L, opts, "vlan_filtering", "vlan_filter", &bool_value)) {
+		if (nla_put_u8(msg, IFLA_BR_VLAN_FILTERING, bool_value ? 1 : 0) < 0)
+			goto nla_put_failure;
+	}
+
+	nla_nest_end(msg, data);
+
+out_linkinfo:
+	nla_nest_end(msg, linkinfo);
+	return 0;
+
+nla_put_failure:
+	nla_nest_cancel(msg, linkinfo);
+	return -NLE_MSGSIZE;
+}
+
+static int bridge_link_request(lua_State *L, struct nl_sock *sk, const char *name,
+			      int ifindex, int opts, int flags)
+{
+	struct nl_msg *msg = NULL;
+	struct ifinfomsg ifm = { 0 };
+	int err;
+
+	msg = nlmsg_alloc_simple(RTM_NEWLINK, flags | NLM_F_ACK);
+	if (!msg)
+		return -NLE_NOMEM;
+
+	ifm.ifi_family = AF_UNSPEC;
+	ifm.ifi_index = ifindex;
+	if (nlmsg_append(msg, &ifm, sizeof(ifm), NLMSG_ALIGNTO) < 0) {
+		err = -NLE_MSGSIZE;
+		goto out;
+	}
+
+	if (name && nla_put_string(msg, IFLA_IFNAME, name) < 0) {
+		err = -NLE_MSGSIZE;
+		goto out;
+	}
+
+	err = put_bridge_attrs(L, opts, msg);
+	if (err < 0)
+		goto out;
+
+	err = nl_send_auto(sk, msg);
+	if (err >= 0)
+		err = nl_wait_for_ack(sk);
+
+out:
+	if (msg)
+		nlmsg_free(msg);
+	return err;
+}
+
 static int set_ipgre_u8_field(lua_State *L, int idx, struct rtnl_link *link,
 			     const char *field,
 			     int (*setter)(struct rtnl_link *, uint8_t))
@@ -897,32 +1097,232 @@ out:
 	return 1;
 }
 
+static void push_link_flags_table(lua_State *L, unsigned int flags)
+{
+	lua_newtable(L);
+	lua_pushboolean(L, flags & IFF_UP);
+	lua_setfield(L, -2, "up");
+	lua_pushboolean(L, flags & IFF_BROADCAST);
+	lua_setfield(L, -2, "broadcast");
+	lua_pushboolean(L, flags & IFF_LOOPBACK);
+	lua_setfield(L, -2, "loopback");
+	lua_pushboolean(L, flags & IFF_POINTOPOINT);
+	lua_setfield(L, -2, "pointopoint");
+	lua_pushboolean(L, flags & IFF_RUNNING);
+	lua_setfield(L, -2, "running");
+	lua_pushboolean(L, flags & IFF_NOARP);
+	lua_setfield(L, -2, "noarp");
+	lua_pushboolean(L, flags & IFF_PROMISC);
+	lua_setfield(L, -2, "promisc");
+	lua_pushboolean(L, flags & IFF_ALLMULTI);
+	lua_setfield(L, -2, "allmulti");
+	lua_pushboolean(L, flags & IFF_MASTER);
+	lua_setfield(L, -2, "master");
+	lua_pushboolean(L, flags & IFF_SLAVE);
+	lua_setfield(L, -2, "slave");
+	lua_pushboolean(L, flags & IFF_MULTICAST);
+	lua_setfield(L, -2, "multicast");
+	lua_pushboolean(L, flags & IFF_LOWER_UP);
+	lua_setfield(L, -2, "lower_up");
+	lua_pushboolean(L, flags & IFF_DORMANT);
+	lua_setfield(L, -2, "dormant");
+}
+
+static void push_link_table(lua_State *L, struct rtnl_link *link, struct nl_cache *cache)
+{
+	char buf[128];
+	struct nl_addr *addr;
+	const char *s;
+	int ifindex;
+	int linked_ifindex;
+	int master_ifindex;
+	unsigned int flags;
+
+	lua_newtable(L);
+
+	s = rtnl_link_get_name(link);
+	if (s) {
+		lua_pushstring(L, s);
+		lua_setfield(L, -2, "name");
+		lua_pushstring(L, s);
+		lua_setfield(L, -2, "dev");
+	}
+
+	ifindex = rtnl_link_get_ifindex(link);
+	lua_pushinteger(L, ifindex);
+	lua_setfield(L, -2, "ifindex");
+
+	s = rtnl_link_get_type(link);
+	if (s) {
+		lua_pushstring(L, s);
+		lua_setfield(L, -2, "type");
+	}
+
+	lua_pushinteger(L, rtnl_link_get_mtu(link));
+	lua_setfield(L, -2, "mtu");
+	lua_pushinteger(L, rtnl_link_get_txqlen(link));
+	lua_setfield(L, -2, "txqueuelen");
+
+	addr = rtnl_link_get_addr(link);
+	if (addr) {
+		lua_pushstring(L, nl_addr2str(addr, buf, sizeof(buf)));
+		lua_setfield(L, -2, "address");
+		lua_pushstring(L, nl_addr2str(addr, buf, sizeof(buf)));
+		lua_setfield(L, -2, "mac");
+	}
+
+	flags = rtnl_link_get_flags(link);
+	lua_pushinteger(L, flags);
+	lua_setfield(L, -2, "flags");
+	push_link_flags_table(L, flags);
+	lua_setfield(L, -2, "flag_names");
+	lua_pushboolean(L, flags & IFF_UP);
+	lua_setfield(L, -2, "up");
+
+	lua_pushinteger(L, rtnl_link_get_operstate(link));
+	lua_setfield(L, -2, "operstate");
+	lua_pushinteger(L, rtnl_link_get_carrier(link));
+	lua_setfield(L, -2, "carrier");
+
+	linked_ifindex = rtnl_link_get_link(link);
+	if (linked_ifindex > 0) {
+		lua_pushinteger(L, linked_ifindex);
+		lua_setfield(L, -2, "link_ifindex");
+		if (rtnl_link_i2name(cache, linked_ifindex, buf, sizeof(buf))) {
+			lua_pushstring(L, buf);
+			lua_setfield(L, -2, "link");
+		}
+	}
+
+	master_ifindex = rtnl_link_get_master(link);
+	if (master_ifindex > 0) {
+		lua_pushinteger(L, master_ifindex);
+		lua_setfield(L, -2, "master_ifindex");
+		if (rtnl_link_i2name(cache, master_ifindex, buf, sizeof(buf))) {
+			lua_pushstring(L, buf);
+			lua_setfield(L, -2, "master");
+		}
+	}
+}
+
+static int link_matches_filter(struct rtnl_link *link, const char *name,
+			      const char *type, int ifindex)
+{
+	const char *link_name;
+	const char *link_type;
+
+	if (ifindex > 0 && rtnl_link_get_ifindex(link) != ifindex)
+		return 0;
+	if (name) {
+		link_name = rtnl_link_get_name(link);
+		if (!link_name || strcmp(link_name, name))
+			return 0;
+	}
+	if (type) {
+		link_type = rtnl_link_get_type(link);
+		if (!link_type || strcmp(link_type, type))
+			return 0;
+	}
+	return 1;
+}
+
+static int l_link_list(lua_State *L)
+{
+	int filter = lua_istable(L, 1) ? abs_index(L, 1) : 0;
+	struct nl_sock *sk = NULL;
+	struct nl_cache *cache = NULL;
+	struct nl_object *obj;
+	const char *name = NULL;
+	const char *type = NULL;
+	int ifindex = 0;
+	int err;
+	int i = 1;
+
+	if (filter) {
+		uint32_t u32;
+		name = opt_string_field(L, filter, "name");
+		if (!name)
+			name = opt_string_field(L, filter, "dev");
+		type = opt_string_field(L, filter, "type");
+		if (opt_u32_field(L, filter, "ifindex", &u32)) {
+			if (u32 > 0x7fffffffU)
+				return luaL_error(L, "field 'ifindex' out of int range");
+			ifindex = (int)u32;
+		}
+	}
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = rtnl_link_alloc_cache(sk, AF_UNSPEC, &cache);
+	if (err < 0)
+		goto out;
+
+	lua_newtable(L);
+	for (obj = nl_cache_get_first(cache); obj; obj = nl_cache_get_next(obj)) {
+		struct rtnl_link *link = (struct rtnl_link *)obj;
+		if (!link_matches_filter(link, name, type, ifindex))
+			continue;
+		push_link_table(L, link, cache);
+		lua_rawseti(L, -2, i++);
+	}
+
+out:
+	if (cache)
+		nl_cache_free(cache);
+	if (sk)
+		nl_socket_free(sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+	return 1;
+}
+
 static int l_bridge_add(lua_State *L)
 {
 	const char *name = luaL_checkstring(L, 1);
+	int opts = lua_istable(L, 2) ? abs_index(L, 2) : 0;
 	struct nl_sock *sk = NULL;
-	struct rtnl_link *link = NULL;
 	int err;
 
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 
-	link = rtnl_link_bridge_alloc();
-	if (!link) {
-		err = -NLE_NOMEM;
-		goto out;
-	}
+	err = bridge_link_request(L, sk, name, 0, opts, NLM_F_CREATE | NLM_F_EXCL);
 
-	rtnl_link_set_name(link, name);
-	err = rtnl_link_add(sk, link, NLM_F_CREATE | NLM_F_EXCL);
-
-out:
-	if (link)
-		rtnl_link_put(link);
 	if (sk)
 		nl_socket_free(sk);
 
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static int l_bridge_set(lua_State *L)
+{
+	const char *ifname = luaL_checkstring(L, 1);
+	int idx;
+	struct nl_sock *sk = NULL;
+	int ifindex;
+	int err;
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	idx = abs_index(L, 2);
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = get_ifindex_by_name(sk, ifname, &ifindex);
+	if (err < 0)
+		goto out;
+
+	err = bridge_link_request(L, sk, NULL, ifindex, idx, 0);
+
+out:
+	if (sk)
+		nl_socket_free(sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 	return push_ok(L);
@@ -948,6 +1348,128 @@ static int l_link_del(lua_State *L)
 out:
 	if (link)
 		rtnl_link_put(link);
+	if (sk)
+		nl_socket_free(sk);
+
+	if (err < 0)
+		return push_nl_error(L, err);
+	return push_ok(L);
+}
+
+static int l_link_set(lua_State *L)
+{
+	const char *ifname = luaL_checkstring(L, 1);
+	int opts;
+	struct nl_sock *sk = NULL;
+	struct rtnl_link *orig = NULL;
+	struct rtnl_link *changes = NULL;
+	struct nl_addr *addr = NULL;
+	const char *s;
+	uint32_t u32;
+	unsigned int flags;
+	int bool_value;
+	int err;
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	opts = abs_index(L, 2);
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	err = get_link_by_name(sk, ifname, &orig);
+	if (err < 0)
+		goto out;
+
+	changes = rtnl_link_alloc();
+	if (!changes) {
+		err = -NLE_NOMEM;
+		goto out;
+	}
+
+	s = opt_string_field(L, opts, "name");
+	if (!s)
+		s = opt_string_field(L, opts, "new_name");
+	if (s)
+		rtnl_link_set_name(changes, s);
+
+	if (opt_u32_field(L, opts, "mtu", &u32))
+		rtnl_link_set_mtu(changes, u32);
+	if (opt_u32_field(L, opts, "txqueuelen", &u32) ||
+	    opt_u32_field(L, opts, "txqlen", &u32))
+		rtnl_link_set_txqlen(changes, u32);
+
+	s = opt_string_field(L, opts, "address");
+	if (!s)
+		s = opt_string_field(L, opts, "mac");
+	if (s) {
+		err = nl_addr_parse(s, AF_UNSPEC, &addr);
+		if (err < 0)
+			goto out;
+		rtnl_link_set_addr(changes, addr);
+	}
+
+	if (opt_bool_field(L, opts, "up", NULL)) {
+		rtnl_link_set_flags(changes, IFF_UP);
+	} else {
+		lua_getfield(L, opts, "up");
+		if (!lua_isnil(L, -1) && !lua_toboolean(L, -1))
+			rtnl_link_unset_flags(changes, IFF_UP);
+		lua_pop(L, 1);
+	}
+
+	if (opt_link_flags_field(L, opts, "flags", &flags))
+		rtnl_link_set_flags(changes, flags);
+	if (opt_link_flags_field(L, opts, "set_flags", &flags))
+		rtnl_link_set_flags(changes, flags);
+	if (opt_link_flags_field(L, opts, "unset_flags", &flags))
+		rtnl_link_unset_flags(changes, flags);
+
+	lua_getfield(L, opts, "master");
+	if (!lua_isnil(L, -1)) {
+		int master_ifindex = 0;
+		if (!(lua_isboolean(L, -1) && !lua_toboolean(L, -1))) {
+			const char *master = luaL_checkstring(L, -1);
+			if (master[0] != '\0') {
+				err = get_ifindex_by_name(sk, master, &master_ifindex);
+				if (err < 0) {
+					lua_pop(L, 1);
+					goto out;
+				}
+			}
+		}
+		rtnl_link_set_master(changes, master_ifindex);
+	}
+	lua_pop(L, 1);
+
+	if (opt_bool_alias_field(L, opts, "promisc", "promiscuous", &bool_value)) {
+		if (bool_value)
+			rtnl_link_set_flags(changes, IFF_PROMISC);
+		else
+			rtnl_link_unset_flags(changes, IFF_PROMISC);
+	}
+	if (opt_bool_field(L, opts, "allmulti", &bool_value)) {
+		if (bool_value)
+			rtnl_link_set_flags(changes, IFF_ALLMULTI);
+		else
+			rtnl_link_unset_flags(changes, IFF_ALLMULTI);
+	}
+	if (opt_bool_field(L, opts, "noarp", &bool_value)) {
+		if (bool_value)
+			rtnl_link_set_flags(changes, IFF_NOARP);
+		else
+			rtnl_link_unset_flags(changes, IFF_NOARP);
+	}
+
+	err = rtnl_link_change(sk, orig, changes, 0);
+
+out:
+	if (addr)
+		nl_addr_put(addr);
+	if (changes)
+		rtnl_link_put(changes);
+	if (orig)
+		rtnl_link_put(orig);
 	if (sk)
 		nl_socket_free(sk);
 
@@ -1898,11 +2420,14 @@ static const luaL_Reg rtnl_fns[] = {
 	{ "addr_del", l_addr_del },
 	{ "addr_list", l_addr_list },
 	{ "bridge_add", l_bridge_add },
+	{ "bridge_set", l_bridge_set },
 	{ "gre_add", l_gre_add },
 	{ "gretap_add", l_gretap_add },
 	{ "ifindex", l_ifindex },
 	{ "link_del", l_link_del },
 	{ "link_exists", l_link_exists },
+	{ "link_list", l_link_list },
+	{ "link_set", l_link_set },
 	{ "link_set_master", l_link_set_master },
 	{ "link_set_up", l_link_set_up },
 	{ "route_add", l_route_add },

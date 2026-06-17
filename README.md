@@ -60,11 +60,32 @@ package, relevant kernel support, and `CAP_NET_ADMIN`.
   Returns whether an interface exists.
 - `link_del(name) -> true | nil, message, errno`
   Deletes an interface.
+- `link_list(filter) -> { link, ... } | nil, message, errno`
+  Lists links, optionally filtered by `dev`/`name`, `ifindex`, or `type`.
+- `link_set(name, opts) -> true | nil, message, errno`
+  Changes link attributes.
 - `link_set_up(name, up) -> true | nil, message, errno`
   Sets or clears `IFF_UP`. If `up` is omitted, the link is set up.
 - `link_set_master(name, master) -> true | nil, message, errno`
   Attaches `name` to `master`. Pass `false`, `nil`, or an empty string to clear
   the master.
+
+The `link_set()` option table accepts:
+
+- `name` or `new_name` string, optional. Renames the interface.
+- `mtu` integer, optional.
+- `address` or `mac` MAC address string, optional.
+- `txqueuelen` or `txqlen` integer, optional.
+- `up`, `promisc`, `allmulti`, or `noarp` boolean, optional.
+- `flags`, `set_flags`, or `unset_flags` integer, string, or array of
+  strings/integers, optional.
+- `master` string, `false`, `nil`, or empty string, optional.
+
+`link_list()` returns link tables with `name`, `dev`, `ifindex`, `type`, `mtu`,
+`txqueuelen`, `address`, `mac`, `flags`, `flag_names`, `up`, `operstate`,
+`carrier`, `link_ifindex`, `link`, `master_ifindex`, and `master` when present.
+The `master` and `master_ifindex` fields can be used to read back bridge
+membership.
 
 ### Address functions
 
@@ -103,12 +124,21 @@ when present.
 
 ### Bridge and tunnel functions
 
-- `bridge_add(name) -> true | nil, message, errno`
+- `bridge_add(name, opts) -> true | nil, message, errno`
   Creates a bridge interface.
+- `bridge_set(name, opts) -> true | nil, message, errno`
+  Changes bridge device attributes.
 - `gre_add(name, opts) -> true | nil, message, errno`
   Creates an IPGRE interface.
 - `gretap_add(name, opts) -> true | nil, message, errno`
   Creates an IPGRETAP interface.
+
+The `bridge_add()` and `bridge_set()` option tables accept:
+
+- `stp` or `stp_state` boolean, optional.
+- `forward_delay` integer seconds, optional.
+- `ageing_time` integer seconds, optional.
+- `vlan_filtering` or `vlan_filter` boolean, optional.
 
 The `gre_add()` and `gretap_add()` option tables accept:
 
@@ -194,6 +224,31 @@ assert(rtnl.addr_add("br-test", "2001:db8::10/128"))
 assert(rtnl.addr_del("br-test", "192.0.2.10/32"))
 assert(rtnl.addr_del("br-test", "2001:db8::10/128"))
 assert(rtnl.link_del("br-test"))
+```
+
+Link attributes and bridge membership:
+
+```lua
+assert(rtnl.bridge_add("br-test", {
+  stp = true,
+  forward_delay = 4,
+  ageing_time = 300,
+  vlan_filtering = true
+}))
+
+assert(rtnl.link_set("br-test", {
+  mtu = 1400,
+  txqueuelen = 100,
+  mac = "02:11:22:33:44:55",
+  up = true
+}))
+
+local links = assert(rtnl.link_list({ dev = "br-test" }))
+assert(links[1].type == "bridge")
+
+assert(rtnl.link_set_master("gt-test", "br-test"))
+local slaves = assert(rtnl.link_list({ dev = "gt-test" }))
+assert(slaves[1].master == "br-test")
 ```
 
 Extended address attributes:

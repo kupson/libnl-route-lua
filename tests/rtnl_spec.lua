@@ -3,6 +3,7 @@ local rtnl = require("rtnl")
 local names = {
 	bridge = "lrtestbr0",
 	master = "lrtestbr1",
+	renamed = "lrtestbr2",
 	gre = "lrtestgre0",
 	gretap = "lrtestgt0",
 	missing = "lrmissing0",
@@ -147,11 +148,14 @@ describe("rtnl Lua binding", function()
 			"addr_del",
 			"addr_list",
 			"bridge_add",
+			"bridge_set",
 			"gre_add",
 			"gretap_add",
 			"ifindex",
 			"link_del",
 			"link_exists",
+			"link_list",
+			"link_set",
 			"link_set_master",
 			"link_set_up",
 			"route_add",
@@ -177,6 +181,46 @@ describe("rtnl Lua binding", function()
 		assert.is_true(ifindex > 0)
 
 		assert_error_tuple(rtnl.ifindex(names.missing))
+	end)
+
+	it("lists links and changes link attributes", function()
+		assert.is_true(rtnl.bridge_add(names.bridge))
+		require_link(names.bridge)
+
+		assert.is_true(rtnl.link_set(names.bridge, {
+			mtu = 1400,
+			txqueuelen = 77,
+			address = "02:11:22:33:44:55",
+			noarp = true,
+			up = true,
+		}))
+
+		local links = assert(rtnl.link_list({ dev = names.bridge }))
+		local link = find_entry(links, function(entry)
+			return entry.name == names.bridge
+		end)
+		assert.is_table(link)
+		assert.are.equal(names.bridge, link.dev)
+		assert.are.equal("bridge", link.type)
+		assert.are.equal(1400, link.mtu)
+		assert.are.equal(77, link.txqueuelen)
+		assert.are.equal("02:11:22:33:44:55", link.mac)
+		assert.is_true(link.up)
+		assert.is_true(link.flag_names.noarp)
+
+		assert.is_true(rtnl.link_set(names.bridge, {
+			name = names.renamed,
+			unset_flags = "noarp",
+		}))
+		assert.is_false(rtnl.link_exists(names.bridge))
+		assert.is_true(rtnl.link_exists(names.renamed))
+
+		links = assert(rtnl.link_list({ type = "bridge" }))
+		link = find_entry(links, function(entry)
+			return entry.name == names.renamed
+		end)
+		assert.is_table(link)
+		assert.is_false(link.flag_names.noarp)
 	end)
 
 	it("creates, configures, addresses, and deletes a bridge", function()
@@ -224,6 +268,33 @@ describe("rtnl Lua binding", function()
 		}))
 	end)
 
+	it("sets bridge device attributes", function()
+		assert.is_true(rtnl.bridge_add(names.bridge, {
+			stp = true,
+			forward_delay = 4,
+			ageing_time = 123,
+			vlan_filtering = true,
+		}))
+		require_link(names.bridge)
+
+		local output = command_output("ip -d link show dev " .. names.bridge)
+		assert.is_not_nil(output:find("stp_state 1", 1, true))
+		assert.is_not_nil(output:find("forward_delay 400", 1, true))
+		assert.is_not_nil(output:find("ageing_time 12300", 1, true))
+		assert.is_not_nil(output:find("vlan_filtering 1", 1, true))
+
+		assert.is_true(rtnl.bridge_set(names.bridge, {
+			stp = false,
+			ageing_time = 77,
+			vlan_filtering = false,
+		}))
+
+		output = command_output("ip -d link show dev " .. names.bridge)
+		assert.is_not_nil(output:find("stp_state 0", 1, true))
+		assert.is_not_nil(output:find("ageing_time 7700", 1, true))
+		assert.is_not_nil(output:find("vlan_filtering 0", 1, true))
+	end)
+
 	it("sets and clears a bridge master relationship", function()
 		assert.is_true(rtnl.bridge_add(names.master))
 		assert.is_true(rtnl.gretap_add(names.gretap, {
@@ -235,7 +306,14 @@ describe("rtnl Lua binding", function()
 		require_link(names.gretap)
 
 		assert.is_true(rtnl.link_set_master(names.gretap, names.master))
+		local links = assert(rtnl.link_list({ dev = names.gretap }))
+		assert.are.equal(names.master, links[1].master)
+		assert.are.equal(rtnl.ifindex(names.master), links[1].master_ifindex)
+
 		assert.is_true(rtnl.link_set_master(names.gretap, false))
+		links = assert(rtnl.link_list({ dev = names.gretap }))
+		assert.is_nil(links[1].master)
+		assert.is_nil(links[1].master_ifindex)
 	end)
 
 	it("creates and deletes GRE and GRETAP links", function()
