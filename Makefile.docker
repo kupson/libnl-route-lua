@@ -1,0 +1,4 @@
+.PHONY: test
+
+test:
+	@sh scripts/test-in-docker.sh
