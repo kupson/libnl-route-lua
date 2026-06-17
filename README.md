@@ -1,5 +1,8 @@
 # Lua bindings for libnl-route
 
+Small OpenWrt Lua 5.1/LuaJIT C module for selected `libnl-route-3`
+operations.
+
 ## Development / Docker
 
 Run the Lua binding tests with:
@@ -13,6 +16,28 @@ The test target builds `rtnl.so` from `src/` and runs the busted suite in
 `--cap-add NET_ADMIN`, because the tests create, configure, and delete Linux
 network links.
 
+## OpenWRT
+
+The extensionless root `Makefile` is reserved for OpenWrt package integration.
+See the upstream [OpenWrt package guide](https://openwrt.org/docs/guide-developer/packages)
+for general package buildroot workflow.
+
+To build it from an OpenWrt buildroot, copy this directory into the package
+tree:
+
+```sh
+cp -a libnl-route-lua /path/to/openwrt/package/lang/libnl-route-lua
+```
+
+Then run this from the OpenWrt buildroot root:
+
+```sh
+make package/lang/libnl-route-lua/compile CONFIG_PACKAGE_libnl-route-lua=m
+```
+
+The Docker development makefile is separate and should be invoked explicitly as
+`Makefile.docker`.
+
 ## Lua API
 
 Load the module with:
@@ -23,6 +48,9 @@ local rtnl = require "rtnl"
 
 Kernel operations return `true` or a result value on success, and
 `nil, message, errno` on libnl failures.
+
+Runtime operations require the OpenWrt `lua` package, the full `libnl-route`
+package, relevant kernel support, and `CAP_NET_ADMIN`.
 
 ### Link functions
 
@@ -76,6 +104,9 @@ The `gre_add()` and `gretap_add()` option tables accept:
 - `iflags` integer from `0` to `65535`, optional.
 - `oflags` integer from `0` to `65535`, optional.
 
+`key`, `ikey`, and `okey` are host-order integers in Lua and are converted to
+network byte order before calling libnl.
+
 Example:
 
 ```lua
@@ -91,20 +122,42 @@ assert(rtnl.addr_add("br-test", "2001:db8::10/128"))
 assert(rtnl.addr_del("br-test", "192.0.2.10/32"))
 assert(rtnl.addr_del("br-test", "2001:db8::10/128"))
 assert(rtnl.link_del("br-test"))
+```
 
+Bridge membership:
+
+```lua
+assert(rtnl.bridge_add("br-test"))
+assert(rtnl.link_set_up("br-test", true))
+assert(rtnl.link_set_master("eth0.10", "br-test"))
+assert(rtnl.link_set_master("eth0.10", false))
+```
+
+GRE tunnel:
+
+```lua
 assert(rtnl.gre_add("gre-test", {
   local_addr = "192.0.2.1",
   remote_addr = "192.0.2.2",
   key = 100,
-  ttl = 64
+  ttl = 64,
+  pmtudisc = true
 }))
 assert(rtnl.link_del("gre-test"))
+```
 
+GRETAP tunnel:
+
+```lua
+assert(rtnl.bridge_add("br-test"))
 assert(rtnl.gretap_add("gt-test", {
   local_addr = "192.0.2.1",
   remote_addr = "192.0.2.2",
   key = 200,
   ttl = 64
 }))
+assert(rtnl.link_set_up("gt-test", true))
+assert(rtnl.link_set_master("gt-test", "br-test"))
 assert(rtnl.link_del("gt-test"))
+assert(rtnl.link_del("br-test"))
 ```
