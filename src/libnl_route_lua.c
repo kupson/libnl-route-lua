@@ -405,14 +405,27 @@ static int l_bridge_add(lua_State *L)
 {
 	const char *name = luaL_checkstring(L, 1);
 	struct nl_sock *sk = NULL;
+	struct rtnl_link *link = NULL;
 	int err;
 
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 
-	err = rtnl_link_bridge_add(sk, name);
-	nl_socket_free(sk);
+	link = rtnl_link_bridge_alloc();
+	if (!link) {
+		err = -NLE_NOMEM;
+		goto out;
+	}
+
+	rtnl_link_set_name(link, name);
+	err = rtnl_link_add(sk, link, NLM_F_CREATE | NLM_F_EXCL);
+
+out:
+	if (link)
+		rtnl_link_put(link);
+	if (sk)
+		nl_socket_free(sk);
 
 	if (err < 0)
 		return push_nl_error(L, err);
