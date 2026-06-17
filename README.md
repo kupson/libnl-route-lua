@@ -72,6 +72,8 @@ package, relevant kernel support, and `CAP_NET_ADMIN`.
   Adds an IPv4 or IPv6 address to `name`.
 - `addr_del(name, cidr, opts) -> true | nil, message, errno`
   Deletes an IPv4 or IPv6 address from `name`.
+- `addr_list(filter) -> { address, ... } | nil, message, errno`
+  Lists addresses, optionally filtered by `dev` and `family`.
 
 The optional `addr_add()` and `addr_del()` tables accept:
 
@@ -80,6 +82,24 @@ The optional `addr_add()` and `addr_del()` tables accept:
 - `label` string, optional. Only used by `addr_add()`.
 - `peer` or `peer_addr` address string, optional. Sets the peer address for
   point-to-point interface addresses.
+- `scope` integer or one of `global`, `universe`, `site`, `link`, `host`, or
+  `nowhere`, optional.
+- `flags` integer, string, or array of strings/integers, optional. Supported
+  flag strings include `secondary`, `temporary`, `nodad`, `optimistic`,
+  `dadfailed`, `homeaddress`, `deprecated`, `tentative`, `permanent`,
+  `managetempaddr`, `noprefixroute`, `mcautojoin`, and `stable_privacy`.
+- `valid_lifetime` and `preferred_lifetime` integers, optional.
+- `broadcast` or `broadcast_addr` address string, optional. Only used by
+  `addr_add()`.
+- `anycast` or `anycast_addr` address string, optional. Only used by
+  `addr_add()`.
+- `multicast` or `multicast_addr` address string, optional. Only used by
+  `addr_add()`.
+
+`addr_list()` returns address tables with `local`, `peer`, `broadcast`,
+`anycast`, `multicast`, `dev`, `ifindex`, `family`, `prefixlen`, `scope`,
+`flags`, `flag_names`, `valid_lifetime`, `preferred_lifetime`, and `label`
+when present.
 
 ### Bridge and tunnel functions
 
@@ -173,6 +193,26 @@ assert(rtnl.addr_add("br-test", "192.0.2.10/32"))
 assert(rtnl.addr_add("br-test", "2001:db8::10/128"))
 assert(rtnl.addr_del("br-test", "192.0.2.10/32"))
 assert(rtnl.addr_del("br-test", "2001:db8::10/128"))
+assert(rtnl.link_del("br-test"))
+```
+
+Extended address attributes:
+
+```lua
+assert(rtnl.bridge_add("br-test"))
+assert(rtnl.addr_add("br-test", "192.0.2.20/24", {
+  label = "br-test:1",
+  scope = "link",
+  flags = { "noprefixroute" },
+  valid_lifetime = 3600,
+  preferred_lifetime = 1800,
+  broadcast = "192.0.2.255"
+}))
+
+local addrs = assert(rtnl.addr_list({
+  dev = "br-test",
+  family = "inet"
+}))
 assert(rtnl.link_del("br-test"))
 ```
 

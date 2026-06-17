@@ -5,6 +5,7 @@
 #include <linux/if_tunnel.h>
 #include <linux/netlink.h>
 #include <linux/if.h>
+#include <linux/if_addr.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -202,6 +203,116 @@ static int opt_bool_field(lua_State *L, int idx, const char *name, int *present)
 	return v;
 }
 
+static int check_scope_value(lua_State *L, int idx)
+{
+	if (lua_isnumber(L, idx)) {
+		lua_Integer v = luaL_checkinteger(L, idx);
+		if (v < 0 || v > 255)
+			luaL_error(L, "address scope out of uint8 range");
+		return (int)v;
+	}
+	if (lua_isstring(L, idx)) {
+		const char *s = lua_tostring(L, idx);
+		if (!strcmp(s, "global") || !strcmp(s, "universe"))
+			return RT_SCOPE_UNIVERSE;
+		if (!strcmp(s, "site"))
+			return RT_SCOPE_SITE;
+		if (!strcmp(s, "link"))
+			return RT_SCOPE_LINK;
+		if (!strcmp(s, "host"))
+			return RT_SCOPE_HOST;
+		if (!strcmp(s, "nowhere"))
+			return RT_SCOPE_NOWHERE;
+	}
+	return luaL_error(L, "invalid address scope");
+}
+
+static int opt_scope_field(lua_State *L, int idx, const char *name, int *out)
+{
+	lua_getfield(L, idx, name);
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		return 0;
+	}
+
+	*out = check_scope_value(L, -1);
+	lua_pop(L, 1);
+	return 1;
+}
+
+static int addr_flag_from_string(lua_State *L, const char *s)
+{
+	if (!strcmp(s, "secondary") || !strcmp(s, "temporary"))
+		return IFA_F_SECONDARY;
+	if (!strcmp(s, "nodad"))
+		return IFA_F_NODAD;
+	if (!strcmp(s, "optimistic"))
+		return IFA_F_OPTIMISTIC;
+	if (!strcmp(s, "dadfailed"))
+		return IFA_F_DADFAILED;
+	if (!strcmp(s, "homeaddress"))
+		return IFA_F_HOMEADDRESS;
+	if (!strcmp(s, "deprecated"))
+		return IFA_F_DEPRECATED;
+	if (!strcmp(s, "tentative"))
+		return IFA_F_TENTATIVE;
+	if (!strcmp(s, "permanent"))
+		return IFA_F_PERMANENT;
+	if (!strcmp(s, "managetempaddr"))
+		return IFA_F_MANAGETEMPADDR;
+	if (!strcmp(s, "noprefixroute"))
+		return IFA_F_NOPREFIXROUTE;
+	if (!strcmp(s, "mcautojoin"))
+		return IFA_F_MCAUTOJOIN;
+	if (!strcmp(s, "stable_privacy"))
+		return IFA_F_STABLE_PRIVACY;
+	return luaL_error(L, "invalid address flag");
+}
+
+static unsigned int check_addr_flags_value(lua_State *L, int idx)
+{
+	unsigned int flags = 0;
+
+	if (lua_isnumber(L, idx)) {
+		lua_Integer v = luaL_checkinteger(L, idx);
+		if (v < 0 || v > 0xffffffffLL)
+			luaL_error(L, "address flags out of uint32 range");
+		return (unsigned int)v;
+	}
+
+	if (lua_isstring(L, idx))
+		return (unsigned int)addr_flag_from_string(L, lua_tostring(L, idx));
+
+	luaL_checktype(L, idx, LUA_TTABLE);
+	lua_pushnil(L);
+	while (lua_next(L, idx) != 0) {
+		if (lua_isstring(L, -1))
+			flags |= (unsigned int)addr_flag_from_string(L, lua_tostring(L, -1));
+		else {
+			lua_Integer v = luaL_checkinteger(L, -1);
+			if (v < 0 || v > 0xffffffffLL)
+				luaL_error(L, "address flags out of uint32 range");
+			flags |= (unsigned int)v;
+		}
+		lua_pop(L, 1);
+	}
+	return flags;
+}
+
+static int opt_addr_flags_field(lua_State *L, int idx, const char *name,
+			       unsigned int *out)
+{
+	lua_getfield(L, idx, name);
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		return 0;
+	}
+
+	*out = check_addr_flags_value(L, abs_index(L, -1));
+	lua_pop(L, 1);
+	return 1;
+}
+
 static int parse_family_value(lua_State *L, int idx, int def)
 {
 	if (lua_isnoneornil(L, idx))
@@ -390,6 +501,71 @@ static int set_optional_addr_field(lua_State *L, int idx, struct rtnl_addr *addr
 	return 0;
 }
 
+struct addr_extra_refs {
+	struct nl_addr *peer;
+	struct nl_addr *broadcast;
+	struct nl_addr *anycast;
+	struct nl_addr *multicast;
+};
+
+static int set_addr_extra_fields(lua_State *L, int opts, struct rtnl_addr *addr,
+				struct addr_extra_refs *refs, int for_add)
+{
+	uint32_t u32;
+	unsigned int flags;
+	int scope;
+	int err;
+
+	if (!opts)
+		return 0;
+
+	if (opt_scope_field(L, opts, "scope", &scope))
+		rtnl_addr_set_scope(addr, scope);
+
+	if (opt_addr_flags_field(L, opts, "flags", &flags))
+		rtnl_addr_set_flags(addr, flags);
+
+	if (opt_u32_field(L, opts, "valid_lifetime", &u32))
+		rtnl_addr_set_valid_lifetime(addr, u32);
+	if (opt_u32_field(L, opts, "preferred_lifetime", &u32))
+		rtnl_addr_set_preferred_lifetime(addr, u32);
+
+	err = set_optional_addr_field(L, opts, addr, "peer", "peer_addr",
+				      rtnl_addr_set_peer, &refs->peer);
+	if (err < 0)
+		return err;
+
+	if (!for_add)
+		return 0;
+
+	err = set_optional_addr_field(L, opts, addr, "broadcast", "broadcast_addr",
+				      rtnl_addr_set_broadcast, &refs->broadcast);
+	if (err < 0)
+		return err;
+	err = set_optional_addr_field(L, opts, addr, "anycast", "anycast_addr",
+				      rtnl_addr_set_anycast, &refs->anycast);
+	if (err < 0)
+		return err;
+	err = set_optional_addr_field(L, opts, addr, "multicast", "multicast_addr",
+				      rtnl_addr_set_multicast, &refs->multicast);
+	if (err < 0)
+		return err;
+
+	return 0;
+}
+
+static void free_addr_extra_refs(struct addr_extra_refs *refs)
+{
+	if (refs->multicast)
+		nl_addr_put(refs->multicast);
+	if (refs->anycast)
+		nl_addr_put(refs->anycast);
+	if (refs->broadcast)
+		nl_addr_put(refs->broadcast);
+	if (refs->peer)
+		nl_addr_put(refs->peer);
+}
+
 static int set_ipgre_u8_field(lua_State *L, int idx, struct rtnl_link *link,
 			     const char *field,
 			     int (*setter)(struct rtnl_link *, uint8_t))
@@ -460,7 +636,7 @@ static int l_addr_add(lua_State *L)
 	struct nl_sock *sk = NULL;
 	struct rtnl_addr *addr = NULL;
 	struct nl_addr *local = NULL;
-	struct nl_addr *peer = NULL;
+	struct addr_extra_refs refs = { 0 };
 	int ifindex;
 	int flags = NLM_F_CREATE | NLM_F_EXCL;
 	int present;
@@ -501,8 +677,7 @@ static int l_addr_add(lua_State *L)
 		}
 	}
 
-	err = set_optional_addr_field(L, opts, addr, "peer", "peer_addr",
-				      rtnl_addr_set_peer, &peer);
+	err = set_addr_extra_fields(L, opts, addr, &refs, 1);
 	if (err < 0)
 		goto out;
 
@@ -511,8 +686,7 @@ static int l_addr_add(lua_State *L)
 out:
 	if (addr)
 		rtnl_addr_put(addr);
-	if (peer)
-		nl_addr_put(peer);
+	free_addr_extra_refs(&refs);
 	if (local)
 		nl_addr_put(local);
 	if (sk)
@@ -531,7 +705,7 @@ static int l_addr_del(lua_State *L)
 	struct nl_sock *sk = NULL;
 	struct rtnl_addr *addr = NULL;
 	struct nl_addr *local = NULL;
-	struct nl_addr *peer = NULL;
+	struct addr_extra_refs refs = { 0 };
 	int ifindex;
 	int err;
 
@@ -558,8 +732,7 @@ static int l_addr_del(lua_State *L)
 	if (err < 0)
 		goto out;
 
-	err = set_optional_addr_field(L, opts, addr, "peer", "peer_addr",
-				      rtnl_addr_set_peer, &peer);
+	err = set_addr_extra_fields(L, opts, addr, &refs, 0);
 	if (err < 0)
 		goto out;
 
@@ -568,8 +741,7 @@ static int l_addr_del(lua_State *L)
 out:
 	if (addr)
 		rtnl_addr_put(addr);
-	if (peer)
-		nl_addr_put(peer);
+	free_addr_extra_refs(&refs);
 	if (local)
 		nl_addr_put(local);
 	if (sk)
@@ -578,6 +750,151 @@ out:
 	if (err < 0)
 		return push_nl_error(L, err);
 	return push_ok(L);
+}
+
+static void push_addr_flags_table(lua_State *L, unsigned int flags)
+{
+	lua_newtable(L);
+	lua_pushboolean(L, flags & IFA_F_SECONDARY);
+	lua_setfield(L, -2, "secondary");
+	lua_pushboolean(L, flags & IFA_F_NODAD);
+	lua_setfield(L, -2, "nodad");
+	lua_pushboolean(L, flags & IFA_F_OPTIMISTIC);
+	lua_setfield(L, -2, "optimistic");
+	lua_pushboolean(L, flags & IFA_F_DADFAILED);
+	lua_setfield(L, -2, "dadfailed");
+	lua_pushboolean(L, flags & IFA_F_HOMEADDRESS);
+	lua_setfield(L, -2, "homeaddress");
+	lua_pushboolean(L, flags & IFA_F_DEPRECATED);
+	lua_setfield(L, -2, "deprecated");
+	lua_pushboolean(L, flags & IFA_F_TENTATIVE);
+	lua_setfield(L, -2, "tentative");
+	lua_pushboolean(L, flags & IFA_F_PERMANENT);
+	lua_setfield(L, -2, "permanent");
+	lua_pushboolean(L, flags & IFA_F_MANAGETEMPADDR);
+	lua_setfield(L, -2, "managetempaddr");
+	lua_pushboolean(L, flags & IFA_F_NOPREFIXROUTE);
+	lua_setfield(L, -2, "noprefixroute");
+	lua_pushboolean(L, flags & IFA_F_MCAUTOJOIN);
+	lua_setfield(L, -2, "mcautojoin");
+	lua_pushboolean(L, flags & IFA_F_STABLE_PRIVACY);
+	lua_setfield(L, -2, "stable_privacy");
+}
+
+static void push_addr_field(lua_State *L, struct rtnl_addr *addr,
+			   const char *field,
+			   struct nl_addr *(*getter)(struct rtnl_addr *))
+{
+	struct nl_addr *nladdr = getter(addr);
+
+	if (!nladdr)
+		return;
+
+	push_addr_string(L, nladdr);
+	lua_setfield(L, -2, field);
+}
+
+static void push_addr_table(lua_State *L, struct rtnl_addr *addr)
+{
+	char ifname[IFNAMSIZ];
+	char *label;
+	int ifindex;
+
+	lua_newtable(L);
+
+	push_addr_field(L, addr, "local", rtnl_addr_get_local);
+	push_addr_field(L, addr, "peer", rtnl_addr_get_peer);
+	push_addr_field(L, addr, "broadcast", rtnl_addr_get_broadcast);
+	push_addr_field(L, addr, "anycast", rtnl_addr_get_anycast);
+	push_addr_field(L, addr, "multicast", rtnl_addr_get_multicast);
+
+	ifindex = rtnl_addr_get_ifindex(addr);
+	lua_pushinteger(L, ifindex);
+	lua_setfield(L, -2, "ifindex");
+	if (ifindex_to_name(ifindex, ifname, sizeof(ifname))) {
+		lua_pushstring(L, ifname);
+		lua_setfield(L, -2, "dev");
+	}
+
+	lua_pushinteger(L, rtnl_addr_get_family(addr));
+	lua_setfield(L, -2, "family");
+	lua_pushinteger(L, rtnl_addr_get_prefixlen(addr));
+	lua_setfield(L, -2, "prefixlen");
+	lua_pushinteger(L, rtnl_addr_get_scope(addr));
+	lua_setfield(L, -2, "scope");
+	lua_pushinteger(L, rtnl_addr_get_flags(addr));
+	lua_setfield(L, -2, "flags");
+	push_addr_flags_table(L, rtnl_addr_get_flags(addr));
+	lua_setfield(L, -2, "flag_names");
+	lua_pushinteger(L, rtnl_addr_get_valid_lifetime(addr));
+	lua_setfield(L, -2, "valid_lifetime");
+	lua_pushinteger(L, rtnl_addr_get_preferred_lifetime(addr));
+	lua_setfield(L, -2, "preferred_lifetime");
+
+	label = rtnl_addr_get_label(addr);
+	if (label) {
+		lua_pushstring(L, label);
+		lua_setfield(L, -2, "label");
+	}
+}
+
+static int addr_matches_filter(struct rtnl_addr *addr, int family, int ifindex)
+{
+	if (family != AF_UNSPEC && rtnl_addr_get_family(addr) != family)
+		return 0;
+	if (ifindex > 0 && rtnl_addr_get_ifindex(addr) != ifindex)
+		return 0;
+	return 1;
+}
+
+static int l_addr_list(lua_State *L)
+{
+	int filter = lua_istable(L, 1) ? abs_index(L, 1) : 0;
+	struct nl_sock *sk = NULL;
+	struct nl_cache *cache = NULL;
+	struct nl_object *obj;
+	int family = AF_UNSPEC;
+	int ifindex = 0;
+	int err;
+	int i = 1;
+
+	err = open_route_socket(&sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+
+	if (filter) {
+		const char *dev;
+
+		family = opt_family_field(L, filter, "family", AF_UNSPEC);
+		dev = opt_string_field(L, filter, "dev");
+		if (dev) {
+			err = get_ifindex_by_name(sk, dev, &ifindex);
+			if (err < 0)
+				goto out;
+		}
+	}
+
+	err = rtnl_addr_alloc_cache(sk, &cache);
+	if (err < 0)
+		goto out;
+
+	lua_newtable(L);
+	for (obj = nl_cache_get_first(cache); obj; obj = nl_cache_get_next(obj)) {
+		struct rtnl_addr *addr = (struct rtnl_addr *)obj;
+		if (!addr_matches_filter(addr, family, ifindex))
+			continue;
+		push_addr_table(L, addr);
+		lua_rawseti(L, -2, i++);
+	}
+
+out:
+	if (cache)
+		nl_cache_free(cache);
+	if (sk)
+		nl_socket_free(sk);
+	if (err < 0)
+		return push_nl_error(L, err);
+	return 1;
 }
 
 static int l_bridge_add(lua_State *L)
@@ -1579,6 +1896,7 @@ out:
 static const luaL_Reg rtnl_fns[] = {
 	{ "addr_add", l_addr_add },
 	{ "addr_del", l_addr_del },
+	{ "addr_list", l_addr_list },
 	{ "bridge_add", l_bridge_add },
 	{ "gre_add", l_gre_add },
 	{ "gretap_add", l_gretap_add },

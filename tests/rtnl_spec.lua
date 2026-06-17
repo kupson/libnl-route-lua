@@ -145,6 +145,7 @@ describe("rtnl Lua binding", function()
 		local expected = {
 			"addr_add",
 			"addr_del",
+			"addr_list",
 			"bridge_add",
 			"gre_add",
 			"gretap_add",
@@ -191,6 +192,36 @@ describe("rtnl Lua binding", function()
 
 		assert.is_true(rtnl.link_del(names.bridge))
 		assert.is_false(rtnl.link_exists(names.bridge))
+	end)
+
+	it("sets and lists extended address attributes", function()
+		prepare_bridge()
+
+		assert.is_true(rtnl.addr_add(names.bridge, "192.0.2.20/24", {
+			label = names.bridge .. ":1",
+			scope = "link",
+			flags = { "noprefixroute", "permanent" },
+			valid_lifetime = 3600,
+			preferred_lifetime = 1800,
+			broadcast = "192.0.2.255",
+		}))
+
+		local addrs = assert(rtnl.addr_list({ dev = names.bridge, family = "inet" }))
+		local addr = find_entry(addrs, function(entry)
+			return entry["local"] == "192.0.2.20/24"
+		end)
+		assert.is_table(addr)
+		assert.are.equal(names.bridge, addr.dev)
+		assert.are.equal(names.bridge .. ":1", addr.label)
+		assert.are.equal(253, addr.scope)
+		assert.are.equal(3600, addr.valid_lifetime)
+		assert.are.equal(1800, addr.preferred_lifetime)
+		assert.are.equal("192.0.2.255", addr.broadcast)
+		assert.is_true(addr.flag_names.noprefixroute)
+
+		assert.is_true(rtnl.addr_del(names.bridge, "192.0.2.20/24", {
+			scope = "link",
+		}))
 	end)
 
 	it("sets and clears a bridge master relationship", function()
@@ -263,10 +294,20 @@ describe("rtnl Lua binding", function()
 
 	it("adds and deletes IPv6 addresses", function()
 		prepare_bridge()
-		assert.is_true(rtnl.addr_add(names.bridge, "2001:db8:123::1/64"))
+		assert.is_true(rtnl.addr_add(names.bridge, "2001:db8:123::1/64", {
+			anycast = "2001:db8:123::30",
+			multicast = "ff02::1",
+		}))
 
 		local output = command_output("ip -6 addr show dev " .. names.bridge)
 		assert.is_not_nil(output:find("2001:db8:123::1", 1, true))
+
+		local addrs = assert(rtnl.addr_list({ dev = names.bridge, family = "inet6" }))
+		local addr = find_entry(addrs, function(entry)
+			return entry["local"] == "2001:db8:123::1/64"
+		end)
+		assert.is_table(addr)
+		assert.are.equal(10, addr.family)
 
 		assert.is_true(rtnl.addr_del(names.bridge, "2001:db8:123::1/64"))
 	end)
@@ -569,6 +610,16 @@ describe("rtnl Lua binding", function()
 		assert_error_tuple(rtnl.addr_add(names.bridge, "192.0.2.10/32", {
 			peer = "not-an-address",
 		}))
+		assert.has_error(function()
+			rtnl.addr_add(names.bridge, "192.0.2.10/32", {
+				scope = "not-a-scope",
+			})
+		end, "invalid address scope")
+		assert.has_error(function()
+			rtnl.addr_add(names.bridge, "192.0.2.10/32", {
+				flags = { "not-a-flag" },
+			})
+		end, "invalid address flag")
 		assert_error_tuple(rtnl.route_add({
 			dst = "not-a-prefix",
 			table = route_table,
