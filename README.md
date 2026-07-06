@@ -49,6 +49,8 @@ local rtnl = require "rtnl"
 Kernel operations return `true` or a result value on success, and
 `nil, message, errno` on libnl failures.
 
+Option and filter tables reject unknown fields so misspelled keys fail fast.
+
 Runtime operations require the OpenWrt `lua` package, the full `libnl-route`
 package, relevant kernel support, and `CAP_NET_ADMIN`.
 

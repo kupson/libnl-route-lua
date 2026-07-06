@@ -836,6 +836,68 @@ describe("rtnl Lua binding", function()
 		end, "invalid route table")
 	end)
 
+	it("rejects unknown table fields", function()
+		assert.has_error(function()
+			rtnl.addr_add("lo", "192.0.2.10/32", {
+				unknown = true,
+			})
+		end, "unknown field 'unknown' in addr_add options table")
+
+		assert.has_error(function()
+			rtnl.link_set("lo", {
+				unknown = true,
+			})
+		end, "unknown field 'unknown' in link_set options table")
+
+		assert.has_error(function()
+			rtnl.bridge_add(names.bridge, {
+				unknown = true,
+			})
+		end, "unknown field 'unknown' in bridge_add options table")
+
+		assert.has_error(function()
+			rtnl.gre_add(names.gre, {
+				local_addr = "192.0.2.1",
+				remote_addr = "192.0.2.2",
+				unknown = true,
+			})
+		end, "unknown field 'unknown' in gre_add options table")
+
+		assert.has_error(function()
+			rtnl.route_add({
+				dst = "10.203.0.0/24",
+				table = route_table,
+				unknown = true,
+			})
+		end, "unknown field 'unknown' in route_add table")
+
+		assert.has_error(function()
+			rtnl.route_add({
+				dst = "10.203.0.0/24",
+				table = route_table,
+				metrics = {
+					unknown = 1,
+				},
+			})
+		end, "unknown field 'unknown' in route metrics table")
+
+		assert.has_error(function()
+			rtnl.rule_add({
+				priority = 1,
+				table = route_table,
+				unknown = true,
+			})
+		end, "unknown field 'unknown' in rule_add table")
+
+		assert.has_error(function()
+			rtnl.route_list({ unknown = true })
+		end, "unknown field 'unknown' in route_list filter table")
+
+		assert.has_error(function()
+			rtnl.rule_list({ [1] = "priority" })
+		end, "unknown non-string field in rule_list filter table")
+	end)
+
 	it("can be inspected with iproute2 after lifecycle operations", function()
 		assert.is_true(rtnl.bridge_add(names.bridge))
 		assert.is_true(command_ok("ip link show dev " .. names.bridge .. " >/dev/null 2>&1"))

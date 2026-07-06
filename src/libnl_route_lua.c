@@ -57,6 +57,106 @@ static int push_ok(lua_State *L)
 	return 1;
 }
 
+static int string_in_list(const char *s, const char *const *allowed)
+{
+	int i;
+
+	for (i = 0; allowed[i]; i++) {
+		if (!strcmp(s, allowed[i]))
+			return 1;
+	}
+	return 0;
+}
+
+static void check_table_fields(lua_State *L, int idx, const char *context,
+			      const char *const *allowed)
+{
+	idx = abs_index(L, idx);
+	lua_pushnil(L);
+	while (lua_next(L, idx) != 0) {
+		const char *key;
+
+		if (lua_type(L, -2) != LUA_TSTRING)
+			luaL_error(L, "unknown non-string field in %s table", context);
+
+		key = lua_tostring(L, -2);
+		if (!string_in_list(key, allowed))
+			luaL_error(L, "unknown field '%s' in %s table", key, context);
+
+		lua_pop(L, 1);
+	}
+}
+
+static const char *const addr_add_fields[] = {
+	"replace", "label", "peer", "peer_addr", "scope", "flags",
+	"valid_lifetime", "preferred_lifetime", "broadcast", "broadcast_addr",
+	"anycast", "anycast_addr", "multicast", "multicast_addr", NULL
+};
+
+static const char *const addr_del_fields[] = {
+	"peer", "peer_addr", "scope", "flags", "valid_lifetime",
+	"preferred_lifetime", NULL
+};
+
+static const char *const addr_list_fields[] = {
+	"dev", "family", NULL
+};
+
+static const char *const bridge_fields[] = {
+	"stp", "stp_state", "forward_delay", "ageing_time",
+	"vlan_filtering", "vlan_filter", NULL
+};
+
+static const char *const link_list_fields[] = {
+	"name", "dev", "type", "ifindex", NULL
+};
+
+static const char *const link_set_fields[] = {
+	"name", "new_name", "mtu", "txqueuelen", "txqlen", "address",
+	"mac", "up", "flags", "set_flags", "unset_flags", "master",
+	"promisc", "promiscuous", "allmulti", "noarp", NULL
+};
+
+static const char *const tunnel_fields[] = {
+	"dev", "link", "local", "local_addr", "remote", "remote_addr",
+	"ttl", "tos", "pmtudisc", "fwmark", "key", "ikey", "okey",
+	"iflags", "oflags", NULL
+};
+
+static const char *const tunnel_list_fields[] = {
+	"name", "dev", NULL
+};
+
+static const char *const route_fields[] = {
+	"dst", "table", "dev", "gateway", "via", "metric", "pref_src",
+	"prefsrc", "src", "scope", "protocol", "type", "family",
+	"metrics", "replace", NULL
+};
+
+static const char *const route_del_fields[] = {
+	"dst", "table", "dev", "gateway", "via", "metric", "pref_src",
+	"prefsrc", "src", "scope", "protocol", "type", "family",
+	"metrics", NULL
+};
+
+static const char *const route_metric_fields[] = {
+	"mtu", "advmss", "rtt", "rttvar", "window", "cwnd", "ssthresh",
+	"hoplimit", "initcwnd", "initrwnd", "rto_min", NULL
+};
+
+static const char *const route_list_fields[] = {
+	"family", "table", "dev", NULL
+};
+
+static const char *const rule_fields[] = {
+	"priority", "prio", "table", "family", "src", "dst", "mark",
+	"fwmark", "mask", "iif", "oif", "dsfield", "action", NULL
+};
+
+static const char *const rule_list_fields[] = {
+	"family", "table", "priority", "prio", "mark", "fwmark", NULL
+};
+
 static int open_route_socket(struct nl_sock **out)
 {
 	struct nl_sock *sk;
@@ -959,6 +1059,9 @@ static int l_addr_add(lua_State *L)
 	int present;
 	int err;
 
+	if (opts)
+		check_table_fields(L, opts, "addr_add options", addr_add_fields);
+
 	if (opts && opt_bool_field(L, opts, "replace", &present) && present)
 		flags = NLM_F_CREATE | NLM_F_REPLACE;
 
@@ -1025,6 +1128,9 @@ static int l_addr_del(lua_State *L)
 	struct addr_extra_refs refs = { 0 };
 	int ifindex;
 	int err;
+
+	if (opts)
+		check_table_fields(L, opts, "addr_del options", addr_del_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
@@ -1182,6 +1288,7 @@ static int l_addr_list(lua_State *L)
 	if (filter) {
 		const char *dev;
 
+		check_table_fields(L, filter, "addr_list filter", addr_list_fields);
 		family = opt_family_field(L, filter, "family", AF_UNSPEC);
 		dev = opt_string_field(L, filter, "dev");
 		if (dev) {
@@ -1418,6 +1525,8 @@ static int l_link_list(lua_State *L)
 
 	if (filter) {
 		uint32_t u32;
+
+		check_table_fields(L, filter, "link_list filter", link_list_fields);
 		name = opt_string_field(L, filter, "name");
 		if (!name)
 			name = opt_string_field(L, filter, "dev");
@@ -1463,6 +1572,9 @@ static int l_bridge_add(lua_State *L)
 	struct nl_sock *sk = NULL;
 	int err;
 
+	if (opts)
+		check_table_fields(L, opts, "bridge_add options", bridge_fields);
+
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
@@ -1487,6 +1599,7 @@ static int l_bridge_set(lua_State *L)
 
 	luaL_checktype(L, 2, LUA_TTABLE);
 	idx = abs_index(L, 2);
+	check_table_fields(L, idx, "bridge_set options", bridge_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
@@ -1550,6 +1663,7 @@ static int l_link_set(lua_State *L)
 
 	luaL_checktype(L, 2, LUA_TTABLE);
 	opts = abs_index(L, 2);
+	check_table_fields(L, opts, "link_set options", link_set_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
@@ -1760,6 +1874,9 @@ static int add_gre_common(lua_State *L, int is_gretap)
 	struct rtnl_link *link = NULL;
 	int err;
 
+	check_table_fields(L, idx, is_gretap ? "gretap_add options" : "gre_add options",
+			   tunnel_fields);
+
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
@@ -1810,6 +1927,8 @@ static int set_gre_common(lua_State *L, int is_gretap)
 
 	luaL_checktype(L, 2, LUA_TTABLE);
 	idx = abs_index(L, 2);
+	check_table_fields(L, idx, is_gretap ? "gretap_set options" : "gre_set options",
+			   tunnel_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
@@ -1874,6 +1993,9 @@ static int list_tunnel_common(lua_State *L, int is_gretap)
 	int i = 1;
 
 	if (filter) {
+		check_table_fields(L, filter,
+				   is_gretap ? "gretap_list filter" : "gre_list filter",
+				   tunnel_list_fields);
 		name = opt_string_field(L, filter, "name");
 		if (!name)
 			name = opt_string_field(L, filter, "dev");
@@ -1963,6 +2085,7 @@ static int set_route_metrics(lua_State *L, int idx, struct rtnl_route *route)
 	}
 	luaL_checktype(L, -1, LUA_TTABLE);
 	metrics_idx = abs_index(L, -1);
+	check_table_fields(L, metrics_idx, "route metrics", route_metric_fields);
 
 	for (metric = route_metrics; metric->name; metric++) {
 		if (opt_u32_field(L, metrics_idx, metric->name, &value)) {
@@ -2137,6 +2260,7 @@ static int l_route_add(lua_State *L)
 
 	luaL_checktype(L, 1, LUA_TTABLE);
 	idx = abs_index(L, 1);
+	check_table_fields(L, idx, "route_add", route_fields);
 	if (opt_bool_field(L, idx, "replace", &present) && present)
 		flags = NLM_F_CREATE | NLM_F_REPLACE;
 
@@ -2162,13 +2286,18 @@ static int l_route_del(lua_State *L)
 {
 	struct nl_sock *sk = NULL;
 	struct rtnl_route *route = NULL;
+	int idx;
 	int err;
+
+	luaL_checktype(L, 1, LUA_TTABLE);
+	idx = abs_index(L, 1);
+	check_table_fields(L, idx, "route_del", route_del_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 
-	err = parse_route(L, 1, sk, &route);
+	err = parse_route(L, idx, sk, &route);
 	if (err >= 0)
 		err = rtnl_route_delete(sk, route, 0);
 
@@ -2322,6 +2451,7 @@ static int l_route_list(lua_State *L)
 	int i = 1;
 
 	if (filter) {
+		check_table_fields(L, filter, "route_list filter", route_list_fields);
 		have_table = opt_table_field(L, filter, "table", 0, &table);
 		family = opt_family_field(L, filter, "family", AF_UNSPEC);
 		{
@@ -2479,13 +2609,18 @@ static int l_rule_add(lua_State *L)
 {
 	struct nl_sock *sk = NULL;
 	struct rtnl_rule *rule = NULL;
+	int idx;
 	int err;
+
+	luaL_checktype(L, 1, LUA_TTABLE);
+	idx = abs_index(L, 1);
+	check_table_fields(L, idx, "rule_add", rule_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 
-	err = parse_rule(L, 1, &rule, 1);
+	err = parse_rule(L, idx, &rule, 1);
 	if (err >= 0)
 		err = rtnl_rule_add(sk, rule, NLM_F_CREATE | NLM_F_EXCL);
 
@@ -2503,13 +2638,18 @@ static int l_rule_del(lua_State *L)
 {
 	struct nl_sock *sk = NULL;
 	struct rtnl_rule *rule = NULL;
+	int idx;
 	int err;
+
+	luaL_checktype(L, 1, LUA_TTABLE);
+	idx = abs_index(L, 1);
+	check_table_fields(L, idx, "rule_del", rule_fields);
 
 	err = open_route_socket(&sk);
 	if (err < 0)
 		return push_nl_error(L, err);
 
-	err = parse_rule(L, 1, &rule, 0);
+	err = parse_rule(L, idx, &rule, 0);
 	if (err >= 0)
 		err = rtnl_rule_delete(sk, rule, 0);
 
@@ -2606,6 +2746,7 @@ static int l_rule_list(lua_State *L)
 	int i = 1;
 
 	if (filter) {
+		check_table_fields(L, filter, "rule_list filter", rule_list_fields);
 		have_table = opt_table_field(L, filter, "table", 0, &table);
 		have_prio = opt_u32_alias_field(L, filter, "priority", "prio", &prio);
 		have_mark = opt_u32_alias_field(L, filter, "mark", "fwmark", &mark);
