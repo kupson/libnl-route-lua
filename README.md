@@ -74,25 +74,25 @@ package, relevant kernel support, and `CAP_NET_ADMIN`.
 
 The `link_set()` option table accepts:
 
-- `name` or `new_name` string, optional. Renames the interface.
+- `name` string, optional. Renames the interface.
 - `mtu` integer, optional.
-- `address` or `mac` MAC address string, optional.
-- `txqueuelen` or `txqlen` integer, optional.
+- `mac` MAC address string, optional.
+- `txqueuelen` integer, optional.
 - `up`, `promisc`, `allmulti`, or `noarp` boolean, optional.
 - `flags`, `set_flags`, or `unset_flags` integer, string, or array of
   strings/integers, optional.
 - `master` string, `false`, `nil`, or empty string, optional.
 
 `link_list()` returns link tables with `name`, `dev`, `ifindex`, `type`, `mtu`,
-`txqueuelen`, `address`, `mac`, `flags`, `flag_names`, `up`, `operstate`,
-`carrier`, `link_ifindex`, `link`, `master_ifindex`, and `master` when present.
+`txqueuelen`, `mac`, `flags`, `flag_names`, `up`, `operstate`, `carrier`,
+`link_ifindex`, `link`, `master_ifindex`, and `master` when present.
 The `master` and `master_ifindex` fields can be used to read back bridge
 membership.
 
 For GRE and GRETAP links, `link_list()` also returns tunnel fields:
-`local`, `local_addr`, `remote`, `remote_addr`, `tunnel_link`,
-`tunnel_link_ifindex`, `ttl`, `tos`, `pmtudisc`, `fwmark`, `key`, `ikey`,
-`okey`, `iflags`, and `oflags` when present.
+`local_addr`, `remote_addr`, `tunnel_link`, `tunnel_link_ifindex`, `ttl`,
+`tos`, `pmtudisc`, `fwmark`, `key`, `ikey`, `okey`, `iflags`, and `oflags`
+when present.
 
 ### Address functions
 
@@ -108,8 +108,8 @@ The optional `addr_add()` and `addr_del()` tables accept:
 - `replace` boolean, optional. Use netlink replace semantics instead of
   exclusive create semantics. Only used by `addr_add()`.
 - `label` string, optional. Only used by `addr_add()`.
-- `peer` or `peer_addr` address string, optional. Sets the peer address for
-  point-to-point interface addresses.
+- `peer` address string, optional. Sets the peer address for point-to-point
+  interface addresses.
 - `scope` integer or one of `global`, `universe`, `site`, `link`, `host`, or
   `nowhere`, optional.
 - `flags` integer, string, or array of strings/integers, optional. Supported
@@ -117,12 +117,9 @@ The optional `addr_add()` and `addr_del()` tables accept:
   `dadfailed`, `homeaddress`, `deprecated`, `tentative`, `permanent`,
   `managetempaddr`, `noprefixroute`, `mcautojoin`, and `stable_privacy`.
 - `valid_lifetime` and `preferred_lifetime` integers, optional.
-- `broadcast` or `broadcast_addr` address string, optional. Only used by
-  `addr_add()`.
-- `anycast` or `anycast_addr` address string, optional. Only used by
-  `addr_add()`.
-- `multicast` or `multicast_addr` address string, optional. Only used by
-  `addr_add()`.
+- `broadcast` address string, optional. Only used by `addr_add()`.
+- `anycast` address string, optional. Only used by `addr_add()`.
+- `multicast` address string, optional. Only used by `addr_add()`.
 
 `addr_list()` returns address tables with `local`, `peer`, `broadcast`,
 `anycast`, `multicast`, `dev`, `ifindex`, `family`, `prefixlen`, `scope`,
@@ -140,30 +137,32 @@ when present.
 - `gre_set(name, opts) -> true | nil, message, errno`
   Changes IPGRE tunnel attributes.
 - `gre_list(filter) -> { link, ... } | nil, message, errno`
-  Lists IPGRE links, optionally filtered by `dev` or `name`.
+  Lists IPGRE links, optionally filtered by `dev`.
 - `gretap_add(name, opts) -> true | nil, message, errno`
   Creates an IPGRETAP interface.
 - `gretap_set(name, opts) -> true | nil, message, errno`
   Changes IPGRETAP tunnel attributes.
 - `gretap_list(filter) -> { link, ... } | nil, message, errno`
-  Lists IPGRETAP links, optionally filtered by `dev` or `name`.
+  Lists IPGRETAP links, optionally filtered by `dev`.
 
 The `bridge_add()` and `bridge_set()` option tables accept:
 
-- `stp` or `stp_state` boolean, optional.
+- `stp` boolean, optional.
 - `forward_delay` integer seconds, optional.
 - `ageing_time` integer seconds, optional.
-- `vlan_filtering` or `vlan_filter` boolean, optional.
+- `vlan_filtering` boolean, optional.
 
 The `gre_add()`, `gre_set()`, `gretap_add()`, and `gretap_set()` option tables
 accept:
 
-- `dev` or `link` string, optional. Sets the underlying interface.
-- `local` or `local_addr` IPv4 string, optional.
-- `remote` or `remote_addr` IPv4 string, optional.
+- `dev` string, optional. Sets the underlying interface.
+- `local_addr` IPv4 string, optional.
+- `remote_addr` IPv4 string, optional.
 - `ttl` integer from `0` to `255`, optional.
 - `tos` integer from `0` to `255`, optional.
 - `pmtudisc` boolean, optional.
+- `ignore_df` true, optional. Enables `ignore-df`; requires `pmtudisc = false`
+  on Linux.
 - `fwmark` integer from `0` to `4294967295`, optional.
 - `key` integer from `0` to `4294967295`, optional. Sets both input and output
   GRE keys.
@@ -174,6 +173,11 @@ accept:
 
 `key`, `ikey`, and `okey` are host-order integers in Lua and are converted to
 network byte order before calling libnl.
+
+`ignore_df` is a special case: libnl's GRE helper does not expose this
+attribute, so the module applies it with a raw netlink update after the normal
+GRE/GRETAP operation. It can be enabled but not cleared through this API, and it
+is not returned by `gre_list()`, `gretap_list()`, or `link_list()`.
 
 ### Route functions
 
@@ -189,9 +193,9 @@ Route tables accept:
 - `dst` CIDR string, optional. Omit it for a default route.
 - `table` integer or table name string, optional. Defaults to `main`.
 - `dev` string, optional.
-- `gateway` or `via` address string, optional.
+- `gateway` address string, optional.
 - `metric` integer, optional. Maps to the Linux route priority/metric.
-- `pref_src` or `prefsrc` address string, optional.
+- `pref_src` address string, optional.
 - `src` CIDR string, optional.
 - `scope`, `protocol`, and `type` integers, optional.
 - `family` as `inet`, `inet6`, or a numeric address family, optional.
@@ -217,11 +221,11 @@ Route tables accept:
 
 Rule tables accept:
 
-- `priority` or `prio` integer, required.
+- `priority` integer, required.
 - `table` integer or table name string, required for add unless `action` is set.
 - `family` as `inet`, `inet6`, or a numeric address family, optional.
 - `src` and `dst` CIDR strings, optional.
-- `mark` or `fwmark` integer, optional.
+- `mark` integer, optional.
 - `mask` integer, optional.
 - `iif` and `oif` interface names, optional.
 - `dsfield` integer, optional.
@@ -406,7 +410,9 @@ assert(rtnl.gretap_add("gt-test", {
   local_addr = "192.0.2.1",
   remote_addr = "192.0.2.2",
   key = 200,
-  ttl = 64
+  ttl = 64,
+  pmtudisc = false,
+  ignore_df = true
 }))
 assert(rtnl.link_set_up("gt-test", true))
 assert(rtnl.link_set_master("gt-test", "br-test"))

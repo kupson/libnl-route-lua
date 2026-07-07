@@ -26,11 +26,11 @@ end
 
 local function cleanup()
 	rtnl.rule_del({
-		prio = alias_rule_priority,
+		priority = alias_rule_priority,
 		table = alias_route_table,
 		family = "inet",
 		dst = "10.202.0.0/24",
-		fwmark = 43,
+		mark = 43,
 		mask = 255,
 		iif = names.gre,
 		oif = names.gre,
@@ -57,7 +57,7 @@ local function cleanup()
 		table = alias_route_table,
 		dev = names.gre,
 		metric = 60,
-		prefsrc = "10.200.0.1",
+		pref_src = "10.200.0.1",
 		scope = 253,
 		protocol = 4,
 		type = 1,
@@ -194,7 +194,7 @@ describe("rtnl Lua binding", function()
 		assert.is_true(rtnl.link_set(names.bridge, {
 			mtu = 1400,
 			txqueuelen = 77,
-			address = "02:11:22:33:44:55",
+			mac = "02:11:22:33:44:55",
 			noarp = true,
 			up = true,
 		}))
@@ -400,6 +400,8 @@ describe("rtnl Lua binding", function()
 			ikey = 200,
 			okey = 201,
 			ttl = 64,
+			pmtudisc = false,
+			ignore_df = true,
 		}))
 
 		local tunnels = assert(rtnl.gretap_list({ dev = names.gretap }))
@@ -412,12 +414,19 @@ describe("rtnl Lua binding", function()
 		assert.are.equal(200, gretap.ikey)
 		assert.are.equal(201, gretap.okey)
 		assert.is_nil(gretap.key)
+		assert.is_false(gretap.pmtudisc)
+
+		local output = command_output("ip -d link show dev " .. names.gretap)
+		assert.is_not_nil(output:find("nopmtudisc", 1, true))
+		assert.is_not_nil(output:find("ignore-df", 1, true))
 
 		assert.is_true(rtnl.gretap_set(names.gretap, {
 			local_addr = "192.0.2.5",
 			remote_addr = "192.0.2.6",
 			key = 202,
 			ttl = 62,
+			pmtudisc = false,
+			ignore_df = true,
 		}))
 
 		gretap = assert(rtnl.gretap_list({ dev = names.gretap }))[1]
@@ -427,6 +436,9 @@ describe("rtnl Lua binding", function()
 		assert.are.equal(202, gretap.ikey)
 		assert.are.equal(202, gretap.okey)
 		assert.are.equal(62, gretap.ttl)
+		assert.is_false(gretap.pmtudisc)
+		output = command_output("ip -d link show dev " .. names.gretap)
+		assert.is_not_nil(output:find("ignore-df", 1, true))
 	end)
 
 	it("adds and deletes point-to-point addresses", function()
@@ -445,7 +457,7 @@ describe("rtnl Lua binding", function()
 		}))
 
 		assert.is_true(rtnl.addr_add(names.gre, "10.123.0.5/30", {
-			peer_addr = "10.123.0.6",
+			peer = "10.123.0.6",
 		}))
 
 		output = command_output("ip -4 addr show dev " .. names.gre)
@@ -453,7 +465,7 @@ describe("rtnl Lua binding", function()
 		assert.is_not_nil(output:find("peer 10.123.0.6", 1, true))
 
 		assert.is_true(rtnl.addr_del(names.gre, "10.123.0.5/30", {
-			peer_addr = "10.123.0.6",
+			peer = "10.123.0.6",
 		}))
 
 		output = command_output("ip -4 addr show dev " .. names.gre)
@@ -567,7 +579,7 @@ describe("rtnl Lua binding", function()
 		}))
 	end)
 
-	it("supports route aliases, selectors, and additional metrics", function()
+	it("supports route selectors and additional metrics", function()
 		prepare_gre()
 		assert.is_true(rtnl.addr_add(names.gre, "10.200.0.1/24"))
 
@@ -576,7 +588,7 @@ describe("rtnl Lua binding", function()
 			table = alias_route_table,
 			dev = names.gre,
 			metric = 60,
-			prefsrc = "10.200.0.1",
+			pref_src = "10.200.0.1",
 			scope = 253,
 			protocol = 4,
 			type = 1,
@@ -605,7 +617,7 @@ describe("rtnl Lua binding", function()
 			table = alias_route_table,
 			dev = names.gre,
 			metric = 60,
-			prefsrc = "10.200.0.1",
+			pref_src = "10.200.0.1",
 			scope = 253,
 			protocol = 4,
 			type = 1,
@@ -702,15 +714,15 @@ describe("rtnl Lua binding", function()
 		assert.is_nil(rule)
 	end)
 
-	it("supports rule aliases and extra selectors", function()
+	it("supports rule extra selectors", function()
 		prepare_gre()
 
 		assert.is_true(rtnl.rule_add({
-			prio = alias_rule_priority,
+			priority = alias_rule_priority,
 			table = alias_route_table,
 			family = "inet",
 			dst = "10.202.0.0/24",
-			fwmark = 43,
+			mark = 43,
 			mask = 255,
 			iif = names.gre,
 			oif = names.gre,
@@ -720,8 +732,8 @@ describe("rtnl Lua binding", function()
 		local rules = assert(rtnl.rule_list({
 			family = "inet",
 			table = alias_route_table,
-			prio = alias_rule_priority,
-			fwmark = 43,
+			priority = alias_rule_priority,
+			mark = 43,
 		}))
 		local rule = find_entry(rules, function(entry)
 			return entry.priority == alias_rule_priority and entry.table == alias_route_table
@@ -732,11 +744,11 @@ describe("rtnl Lua binding", function()
 		assert.is_table(rule)
 
 		assert.is_true(rtnl.rule_del({
-			prio = alias_rule_priority,
+			priority = alias_rule_priority,
 			table = alias_route_table,
 			family = "inet",
 			dst = "10.202.0.0/24",
-			fwmark = 43,
+			mark = 43,
 			mask = 255,
 			iif = names.gre,
 			oif = names.gre,
@@ -860,8 +872,8 @@ describe("rtnl Lua binding", function()
 				local_addr = "192.0.2.1",
 				remote_addr = "192.0.2.2",
 				unknown = true,
-			})
-		end, "unknown field 'unknown' in gre_add options table")
+				})
+			end, "unknown field 'unknown' in gre_add options table")
 
 		assert.has_error(function()
 			rtnl.route_add({

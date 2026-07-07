@@ -88,13 +88,13 @@ static void check_table_fields(lua_State *L, int idx, const char *context,
 }
 
 static const char *const addr_add_fields[] = {
-	"replace", "label", "peer", "peer_addr", "scope", "flags",
-	"valid_lifetime", "preferred_lifetime", "broadcast", "broadcast_addr",
-	"anycast", "anycast_addr", "multicast", "multicast_addr", NULL
+	"replace", "label", "peer", "scope", "flags",
+	"valid_lifetime", "preferred_lifetime", "broadcast",
+	"anycast", "multicast", NULL
 };
 
 static const char *const addr_del_fields[] = {
-	"peer", "peer_addr", "scope", "flags", "valid_lifetime",
+	"peer", "scope", "flags", "valid_lifetime",
 	"preferred_lifetime", NULL
 };
 
@@ -103,39 +103,37 @@ static const char *const addr_list_fields[] = {
 };
 
 static const char *const bridge_fields[] = {
-	"stp", "stp_state", "forward_delay", "ageing_time",
-	"vlan_filtering", "vlan_filter", NULL
+	"stp", "forward_delay", "ageing_time", "vlan_filtering", NULL
 };
 
 static const char *const link_list_fields[] = {
-	"name", "dev", "type", "ifindex", NULL
+	"dev", "type", "ifindex", NULL
 };
 
 static const char *const link_set_fields[] = {
-	"name", "new_name", "mtu", "txqueuelen", "txqlen", "address",
-	"mac", "up", "flags", "set_flags", "unset_flags", "master",
-	"promisc", "promiscuous", "allmulti", "noarp", NULL
+	"name", "mtu", "txqueuelen", "mac", "up", "flags", "set_flags",
+	"unset_flags", "master", "promisc", "allmulti", "noarp", NULL
 };
 
 static const char *const tunnel_fields[] = {
-	"dev", "link", "local", "local_addr", "remote", "remote_addr",
-	"ttl", "tos", "pmtudisc", "fwmark", "key", "ikey", "okey",
-	"iflags", "oflags", NULL
+	"dev", "local_addr", "remote_addr",
+	"ttl", "tos", "pmtudisc", "ignore_df",
+	"fwmark", "key", "ikey", "okey", "iflags", "oflags", NULL
 };
 
 static const char *const tunnel_list_fields[] = {
-	"name", "dev", NULL
+	"dev", NULL
 };
 
 static const char *const route_fields[] = {
-	"dst", "table", "dev", "gateway", "via", "metric", "pref_src",
-	"prefsrc", "src", "scope", "protocol", "type", "family",
+	"dst", "table", "dev", "gateway", "metric", "pref_src",
+	"src", "scope", "protocol", "type", "family",
 	"metrics", "replace", NULL
 };
 
 static const char *const route_del_fields[] = {
-	"dst", "table", "dev", "gateway", "via", "metric", "pref_src",
-	"prefsrc", "src", "scope", "protocol", "type", "family",
+	"dst", "table", "dev", "gateway", "metric", "pref_src",
+	"src", "scope", "protocol", "type", "family",
 	"metrics", NULL
 };
 
@@ -149,12 +147,12 @@ static const char *const route_list_fields[] = {
 };
 
 static const char *const rule_fields[] = {
-	"priority", "prio", "table", "family", "src", "dst", "mark",
-	"fwmark", "mask", "iif", "oif", "dsfield", "action", NULL
+	"priority", "table", "family", "src", "dst", "mark",
+	"mask", "iif", "oif", "dsfield", "action", NULL
 };
 
 static const char *const rule_list_fields[] = {
-	"family", "table", "priority", "prio", "mark", "fwmark", NULL
+	"family", "table", "priority", "mark", NULL
 };
 
 static int open_route_socket(struct nl_sock **out)
@@ -303,27 +301,6 @@ static int opt_bool_field(lua_State *L, int idx, const char *name, int *present)
 	if (present)
 		*present = 1;
 	return v;
-}
-
-static int opt_bool_alias_field(lua_State *L, int idx, const char *name,
-			       const char *alias, int *out)
-{
-	int present;
-	int value = opt_bool_field(L, idx, name, &present);
-
-	if (present) {
-		*out = value;
-		return 1;
-	}
-	if (!alias)
-		return 0;
-
-	value = opt_bool_field(L, idx, alias, &present);
-	if (!present)
-		return 0;
-
-	*out = value;
-	return 1;
 }
 
 static int link_flag_from_string(lua_State *L, const char *s)
@@ -740,7 +717,7 @@ static int set_addr_extra_fields(lua_State *L, int opts, struct rtnl_addr *addr,
 	if (opt_u32_field(L, opts, "preferred_lifetime", &u32))
 		rtnl_addr_set_preferred_lifetime(addr, u32);
 
-	err = set_optional_addr_field(L, opts, addr, "peer", "peer_addr",
+	err = set_optional_addr_field(L, opts, addr, "peer", NULL,
 				      rtnl_addr_set_peer, &refs->peer);
 	if (err < 0)
 		return err;
@@ -748,15 +725,15 @@ static int set_addr_extra_fields(lua_State *L, int opts, struct rtnl_addr *addr,
 	if (!for_add)
 		return 0;
 
-	err = set_optional_addr_field(L, opts, addr, "broadcast", "broadcast_addr",
+	err = set_optional_addr_field(L, opts, addr, "broadcast", NULL,
 				      rtnl_addr_set_broadcast, &refs->broadcast);
 	if (err < 0)
 		return err;
-	err = set_optional_addr_field(L, opts, addr, "anycast", "anycast_addr",
+	err = set_optional_addr_field(L, opts, addr, "anycast", NULL,
 				      rtnl_addr_set_anycast, &refs->anycast);
 	if (err < 0)
 		return err;
-	err = set_optional_addr_field(L, opts, addr, "multicast", "multicast_addr",
+	err = set_optional_addr_field(L, opts, addr, "multicast", NULL,
 				      rtnl_addr_set_multicast, &refs->multicast);
 	if (err < 0)
 		return err;
@@ -787,6 +764,7 @@ static int put_bridge_attrs(lua_State *L, int opts, struct nl_msg *msg)
 	struct nlattr *data;
 	uint32_t u32;
 	int bool_value;
+	int present;
 
 	linkinfo = nla_nest_start(msg, IFLA_LINKINFO);
 	if (!linkinfo)
@@ -802,7 +780,8 @@ static int put_bridge_attrs(lua_State *L, int opts, struct nl_msg *msg)
 	if (!data)
 		goto nla_put_failure;
 
-	if (opt_bool_alias_field(L, opts, "stp", "stp_state", &bool_value)) {
+	bool_value = opt_bool_field(L, opts, "stp", &present);
+	if (present) {
 		u32 = bool_value ? 1 : 0;
 		if (nla_put_u32(msg, IFLA_BR_STP_STATE, u32) < 0)
 			goto nla_put_failure;
@@ -813,7 +792,8 @@ static int put_bridge_attrs(lua_State *L, int opts, struct nl_msg *msg)
 	if (opt_u32_field(L, opts, "ageing_time", &u32) &&
 	    nla_put_u32(msg, IFLA_BR_AGEING_TIME, seconds_to_ticks(u32)) < 0)
 		goto nla_put_failure;
-	if (opt_bool_alias_field(L, opts, "vlan_filtering", "vlan_filter", &bool_value)) {
+	bool_value = opt_bool_field(L, opts, "vlan_filtering", &present);
+	if (present) {
 		if (nla_put_u8(msg, IFLA_BR_VLAN_FILTERING, bool_value ? 1 : 0) < 0)
 			goto nla_put_failure;
 	}
@@ -904,6 +884,75 @@ static void push_ipv4_u32(lua_State *L, uint32_t value)
 	lua_pushstring(L, buf);
 }
 
+static int set_ipgre_ignore_df(lua_State *L, struct nl_sock *sk, int idx,
+			      int ifindex, const char *kind)
+{
+	struct nl_msg *msg = NULL;
+	struct nlattr *linkinfo;
+	struct nlattr *data;
+	struct ifinfomsg ifm = { 0 };
+	int present = 0;
+	int pmtu_present = 0;
+	int pmtu_value = 1;
+	int value;
+	int err = 0;
+
+	value = opt_bool_field(L, idx, "ignore_df", &present);
+	if (!present)
+		return 0;
+	if (!value)
+		return -NLE_OPNOTSUPP;
+
+	pmtu_value = opt_bool_field(L, idx, "pmtudisc", &pmtu_present) ? 1 : 0;
+	if (!pmtu_present || pmtu_value)
+		return -NLE_INVAL;
+
+	msg = nlmsg_alloc_simple(RTM_NEWLINK, NLM_F_ACK);
+	if (!msg)
+		return -NLE_NOMEM;
+
+	ifm.ifi_family = AF_UNSPEC;
+	ifm.ifi_index = ifindex;
+	if (nlmsg_append(msg, &ifm, sizeof(ifm), NLMSG_ALIGNTO) < 0) {
+		err = -NLE_MSGSIZE;
+		goto out;
+	}
+
+	linkinfo = nla_nest_start(msg, IFLA_LINKINFO);
+	if (!linkinfo) {
+		err = -NLE_NOMEM;
+		goto out;
+	}
+	if (nla_put_string(msg, IFLA_INFO_KIND, kind) < 0)
+		goto nla_put_failure;
+
+	data = nla_nest_start(msg, IFLA_INFO_DATA);
+	if (!data)
+		goto nla_put_failure;
+	if (pmtu_present && nla_put_u8(msg, IFLA_GRE_PMTUDISC, pmtu_value) < 0)
+		goto nla_put_failure;
+	if (nla_put_u8(msg, IFLA_GRE_IGNORE_DF, value ? 1 : 0) < 0)
+		goto nla_put_failure;
+	nla_nest_end(msg, data);
+	nla_nest_end(msg, linkinfo);
+
+	err = nl_send_auto(sk, msg);
+	if (err >= 0)
+		err = nl_wait_for_ack(sk);
+	if (err == -NLE_EXIST)
+		err = 0;
+	goto out;
+
+nla_put_failure:
+	nla_nest_cancel(msg, linkinfo);
+	err = -NLE_MSGSIZE;
+
+out:
+	if (msg)
+		nlmsg_free(msg);
+	return err;
+}
+
 static int apply_ipgre_options(lua_State *L, struct nl_sock *sk, int idx,
 			      struct rtnl_link *link)
 {
@@ -914,8 +963,6 @@ static int apply_ipgre_options(lua_State *L, struct nl_sock *sk, int idx,
 	int err;
 
 	dev = opt_string_field(L, idx, "dev");
-	if (!dev)
-		dev = opt_string_field(L, idx, "link");
 	if (dev) {
 		int ifindex;
 		err = get_ifindex_by_name(sk, dev, &ifindex);
@@ -926,13 +973,7 @@ static int apply_ipgre_options(lua_State *L, struct nl_sock *sk, int idx,
 			return err;
 	}
 
-	err = set_ipgre_addr_field(L, idx, link, "local", rtnl_link_ipgre_set_local);
-	if (err < 0)
-		return err;
 	err = set_ipgre_addr_field(L, idx, link, "local_addr", rtnl_link_ipgre_set_local);
-	if (err < 0)
-		return err;
-	err = set_ipgre_addr_field(L, idx, link, "remote", rtnl_link_ipgre_set_remote);
 	if (err < 0)
 		return err;
 	err = set_ipgre_addr_field(L, idx, link, "remote_addr", rtnl_link_ipgre_set_remote);
@@ -955,7 +996,6 @@ static int apply_ipgre_options(lua_State *L, struct nl_sock *sk, int idx,
 				return err;
 		}
 	}
-
 	err = set_ipgre_u32_field(L, idx, link, "fwmark", rtnl_link_ipgre_set_fwmark);
 	if (err < 0)
 		return err;
@@ -1364,12 +1404,8 @@ static void push_ipgre_config(lua_State *L, struct rtnl_link *link, struct nl_ca
 
 	push_ipv4_u32(L, rtnl_link_ipgre_get_local(link));
 	lua_setfield(L, -2, "local_addr");
-	push_ipv4_u32(L, rtnl_link_ipgre_get_local(link));
-	lua_setfield(L, -2, "local");
 	push_ipv4_u32(L, rtnl_link_ipgre_get_remote(link));
 	lua_setfield(L, -2, "remote_addr");
-	push_ipv4_u32(L, rtnl_link_ipgre_get_remote(link));
-	lua_setfield(L, -2, "remote");
 
 	u32 = rtnl_link_ipgre_get_link(link);
 	if (u32 > 0) {
@@ -1449,8 +1485,6 @@ static void push_link_table(lua_State *L, struct rtnl_link *link, struct nl_cach
 	addr = rtnl_link_get_addr(link);
 	if (addr) {
 		lua_pushstring(L, nl_addr2str(addr, buf, sizeof(buf)));
-		lua_setfield(L, -2, "address");
-		lua_pushstring(L, nl_addr2str(addr, buf, sizeof(buf)));
 		lua_setfield(L, -2, "mac");
 	}
 
@@ -1527,9 +1561,7 @@ static int l_link_list(lua_State *L)
 		uint32_t u32;
 
 		check_table_fields(L, filter, "link_list filter", link_list_fields);
-		name = opt_string_field(L, filter, "name");
-		if (!name)
-			name = opt_string_field(L, filter, "dev");
+		name = opt_string_field(L, filter, "dev");
 		type = opt_string_field(L, filter, "type");
 		if (opt_u32_field(L, filter, "ifindex", &u32)) {
 			if (u32 > 0x7fffffffU)
@@ -1659,6 +1691,7 @@ static int l_link_set(lua_State *L)
 	uint32_t u32;
 	unsigned int flags;
 	int bool_value;
+	int present;
 	int err;
 
 	luaL_checktype(L, 2, LUA_TTABLE);
@@ -1680,20 +1713,15 @@ static int l_link_set(lua_State *L)
 	}
 
 	s = opt_string_field(L, opts, "name");
-	if (!s)
-		s = opt_string_field(L, opts, "new_name");
 	if (s)
 		rtnl_link_set_name(changes, s);
 
 	if (opt_u32_field(L, opts, "mtu", &u32))
 		rtnl_link_set_mtu(changes, u32);
-	if (opt_u32_field(L, opts, "txqueuelen", &u32) ||
-	    opt_u32_field(L, opts, "txqlen", &u32))
+	if (opt_u32_field(L, opts, "txqueuelen", &u32))
 		rtnl_link_set_txqlen(changes, u32);
 
-	s = opt_string_field(L, opts, "address");
-	if (!s)
-		s = opt_string_field(L, opts, "mac");
+	s = opt_string_field(L, opts, "mac");
 	if (s) {
 		err = nl_addr_parse(s, AF_UNSPEC, &addr);
 		if (err < 0)
@@ -1734,19 +1762,22 @@ static int l_link_set(lua_State *L)
 	}
 	lua_pop(L, 1);
 
-	if (opt_bool_alias_field(L, opts, "promisc", "promiscuous", &bool_value)) {
+	bool_value = opt_bool_field(L, opts, "promisc", &present);
+	if (present) {
 		if (bool_value)
 			rtnl_link_set_flags(changes, IFF_PROMISC);
 		else
 			rtnl_link_unset_flags(changes, IFF_PROMISC);
 	}
-	if (opt_bool_field(L, opts, "allmulti", &bool_value)) {
+	bool_value = opt_bool_field(L, opts, "allmulti", &present);
+	if (present) {
 		if (bool_value)
 			rtnl_link_set_flags(changes, IFF_ALLMULTI);
 		else
 			rtnl_link_unset_flags(changes, IFF_ALLMULTI);
 	}
-	if (opt_bool_field(L, opts, "noarp", &bool_value)) {
+	bool_value = opt_bool_field(L, opts, "noarp", &present);
+	if (present) {
 		if (bool_value)
 			rtnl_link_set_flags(changes, IFF_NOARP);
 		else
@@ -1894,6 +1925,13 @@ static int add_gre_common(lua_State *L, int is_gretap)
 		goto out;
 
 	err = rtnl_link_add(sk, link, NLM_F_CREATE | NLM_F_EXCL);
+	if (err >= 0) {
+		int ifindex;
+		err = get_ifindex_by_name(sk, name, &ifindex);
+		if (err >= 0)
+			err = set_ipgre_ignore_df(L, sk, idx, ifindex,
+						  is_gretap ? "gretap" : "gre");
+	}
 
 out:
 	if (link)
@@ -1923,6 +1961,7 @@ static int set_gre_common(lua_State *L, int is_gretap)
 	struct nl_sock *sk = NULL;
 	struct rtnl_link *orig = NULL;
 	struct rtnl_link *changes = NULL;
+	int ifindex;
 	int err;
 
 	luaL_checktype(L, 2, LUA_TTABLE);
@@ -1937,6 +1976,7 @@ static int set_gre_common(lua_State *L, int is_gretap)
 	err = get_link_by_name(sk, name, &orig);
 	if (err < 0)
 		goto out;
+	ifindex = rtnl_link_get_ifindex(orig);
 
 	if (is_gretap && !rtnl_link_is_ipgretap(orig)) {
 		err = -NLE_OPNOTSUPP;
@@ -1958,6 +1998,11 @@ static int set_gre_common(lua_State *L, int is_gretap)
 		goto out;
 
 	err = rtnl_link_change(sk, orig, changes, 0);
+	if (err == -NLE_EXIST)
+		err = 0;
+	if (err >= 0)
+		err = set_ipgre_ignore_df(L, sk, idx, ifindex,
+					  is_gretap ? "gretap" : "gre");
 
 out:
 	if (changes)
@@ -1996,9 +2041,7 @@ static int list_tunnel_common(lua_State *L, int is_gretap)
 		check_table_fields(L, filter,
 				   is_gretap ? "gretap_list filter" : "gre_list filter",
 				   tunnel_list_fields);
-		name = opt_string_field(L, filter, "name");
-		if (!name)
-			name = opt_string_field(L, filter, "dev");
+		name = opt_string_field(L, filter, "dev");
 	}
 
 	err = open_route_socket(&sk);
@@ -2144,7 +2187,7 @@ static int parse_route(lua_State *L, int idx, struct nl_sock *sk,
 			goto out;
 	}
 
-	err = opt_addr_field(L, idx, "pref_src", "prefsrc", &pref_src);
+	err = opt_addr_field(L, idx, "pref_src", NULL, &pref_src);
 	if (err < 0)
 		goto out;
 	if (pref_src) {
@@ -2155,7 +2198,7 @@ static int parse_route(lua_State *L, int idx, struct nl_sock *sk,
 			goto out;
 	}
 
-	err = opt_addr_field(L, idx, "gateway", "via", &gateway);
+	err = opt_addr_field(L, idx, "gateway", NULL, &gateway);
 	if (err < 0)
 		goto out;
 	if (gateway && family == AF_UNSPEC)
@@ -2498,16 +2541,6 @@ out:
 	return 1;
 }
 
-static int opt_u32_alias_field(lua_State *L, int idx, const char *name,
-			      const char *alias, uint32_t *out)
-{
-	if (opt_u32_field(L, idx, name, out))
-		return 1;
-	if (alias && opt_u32_field(L, idx, alias, out))
-		return 1;
-	return 0;
-}
-
 static int parse_rule(lua_State *L, int idx, struct rtnl_rule **out, int for_add)
 {
 	struct rtnl_rule *rule = NULL;
@@ -2555,7 +2588,7 @@ static int parse_rule(lua_State *L, int idx, struct rtnl_rule **out, int for_add
 		family = AF_INET;
 	rtnl_rule_set_family(rule, family);
 
-	have_priority = opt_u32_alias_field(L, idx, "priority", "prio", &value);
+	have_priority = opt_u32_field(L, idx, "priority", &value);
 	if (!have_priority)
 		luaL_error(L, "rule priority is required");
 	rtnl_rule_set_prio(rule, value);
@@ -2570,7 +2603,7 @@ static int parse_rule(lua_State *L, int idx, struct rtnl_rule **out, int for_add
 	if (for_add && !have_table && !have_action)
 		luaL_error(L, "rule table or action is required");
 
-	if (opt_u32_alias_field(L, idx, "mark", "fwmark", &value))
+	if (opt_u32_field(L, idx, "mark", &value))
 		rtnl_rule_set_mark(rule, value);
 	if (opt_u32_field(L, idx, "mask", &value))
 		rtnl_rule_set_mask(rule, value);
@@ -2748,8 +2781,8 @@ static int l_rule_list(lua_State *L)
 	if (filter) {
 		check_table_fields(L, filter, "rule_list filter", rule_list_fields);
 		have_table = opt_table_field(L, filter, "table", 0, &table);
-		have_prio = opt_u32_alias_field(L, filter, "priority", "prio", &prio);
-		have_mark = opt_u32_alias_field(L, filter, "mark", "fwmark", &mark);
+		have_prio = opt_u32_field(L, filter, "priority", &prio);
+		have_mark = opt_u32_field(L, filter, "mark", &mark);
 		family = opt_family_field(L, filter, "family", AF_UNSPEC);
 	}
 
